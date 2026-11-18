@@ -62,7 +62,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from hipp.kh9pc.fiducial_patterns import Patterns, theorical_spacing_from_pattern
-from hipp.kh9pc.kh9_image_spec import IMAGE_WIDTHS_PX
+from hipp.kh9pc.kh9_image_spec import CANVAS_PITCH_UM, IMAGE_WIDTHS_PX
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +94,43 @@ DISTORTION_SHAPE: dict[str, tuple[float, float, float]] = {
     "F": (-0.090687, +1.0113e-4, +8.864e-6),
     "A": (-0.086740, -2.2053e-4, +7.316e-6),
 }
+#: Nominal KH-9 panoramic camera constants behind the PHYSICAL form of that shape
+#: (Perkin-Elmer history BIF 007-0253-85 pp. 52-53): 60 in focal length, each bar
+#: pitched a fixed 10 deg, bar rate slaved to 20 pi Vx/h, and the cross-track image
+#: motion compensated by modulating the film speed.  The modulation leaves
+#: ``x(a) = f a -/+ (f/2) (sin t cos t / (20 pi)) sin^2(a)`` on the film.
+NOMINAL_FOCAL_LENGTH_MM: float = 1524.0
+STEREO_PITCH_DEG: float = 10.0
+SCAN_RATE_FACTOR: float = 20.0 * np.pi
+
+
+def nominal_px_per_deg(pitch_um: float = CANVAS_PITCH_UM,
+                       focal_length_mm: float = NOMINAL_FOCAL_LENGTH_MM) -> float:
+    """Columns per degree of scan angle on an ideal film: ``f / pitch * pi / 180``.
+
+    3799.83 px/deg at 7 um.  This is what a camera model built from the nominal
+    focal length and pixel pitch assumes; it is NOT ``canvas_px_per_deg`` (tier
+    width / tier degrees, 3802.74), which carries the rounded tier widths.
+    """
+    return float(focal_length_mm) * 1000.0 / float(pitch_um) * np.pi / 180.0
+
+
+def film_modulation_sin2_px(pitch_um: float = CANVAS_PITCH_UM,
+                            focal_length_mm: float = NOMINAL_FOCAL_LENGTH_MM,
+                            pitch_deg: float = STEREO_PITCH_DEG) -> float:
+    """Amplitude K (px, positive) of the designed film-speed modulation, ``K sin^2(a)``.
+
+    ``K = (f / pitch) / 2 * sin t cos t / (20 pi)``: 296.3 px at 7 um, i.e. 148 px at
+    a = 45 deg and a curvature of 0.0903 px/deg^2.  The SIGN is not derived here:
+    the fleet marks measure the camera-frame displacement as NEGATIVE on both
+    sensors (``DISTORTION_SHAPE`` a2 = -0.0907 / -0.0867), so the physical shape is
+    ``-K sin^2(A)`` in the camera scan frame.
+    """
+    t = np.deg2rad(float(pitch_deg))
+    return float(focal_length_mm * 1000.0 / float(pitch_um) / 2.0
+                 * np.sin(t) * np.cos(t) / SCAN_RATE_FACTOR)
+
+
 #: Delivered canvas width as a multiple of the nominal sector tier.  The film is
 #: exposed slightly beyond the nominal sector: the fleet marks measure the exposed
 #: sweep at a median 1.0021 of the tier (p90 1.0074), with 171 of 172 frames under

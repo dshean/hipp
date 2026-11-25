@@ -282,7 +282,7 @@ def _collimation_context_panel(ax, detector: CollimationStrategy, src, side: str
     RANSAC inliers/outliers, model and delivered crop. dshean 2026-08-25."""
     result = detector.top_ if side == "top" else detector.bottom_
     cmap = plt.get_cmap("gray").copy()
-    cmap.set_bad("#ffb3b3")
+    cmap.set_bad("#9ec5d8")
     w = result.sub_image.window
     cols = result.peaks_global[:, 0]
     line_rows = np.asarray(result.model.predict(cols.reshape(-1, 1))).ravel()
@@ -320,7 +320,7 @@ def _collimation_context_panel(ax, detector: CollimationStrategy, src, side: str
     ax.set_xlabel("column (full-res px)")
     ax.set_ylabel("row (full-res px)")
     handles, labels = ax.get_legend_handles_labels()
-    handles.append(patches.Patch(fc="#ffb3b3", ec="none", label="nodata (scan canvas)"))
+    handles.append(patches.Patch(fc="#9ec5d8", ec="none", label="nodata (scan canvas)"))
     ax.legend(handles=handles, loc="best", fontsize=7)
 
 
@@ -342,7 +342,7 @@ def _poly_context_panel(ax, poly: PolyStrategy, src, side: str, crop_rows: tuple
     """
     result = poly._results[side] if side in getattr(poly, "_results", {}) else (
         poly.top_ if side == "top" else poly.bottom_)
-    cmap = plt.get_cmap("gray").copy(); cmap.set_bad("#ffb3b3")
+    cmap = plt.get_cmap("gray").copy(); cmap.set_bad("#9ec5d8")
     w = result.sub_image.window
     panel_rows = 3600
     if side == "top":
@@ -381,7 +381,7 @@ def _poly_context_panel(ax, poly: PolyStrategy, src, side: str, crop_rows: tuple
     ax.set_title("%s margin (source rows %d-%d; class %s)" % (side, r0, r1, cls or "?"), fontsize=10)
     ax.set_xlabel("column (full-res px)"); ax.set_ylabel("row (full-res px)")
     handles, labels = ax.get_legend_handles_labels()
-    handles.append(patches.Patch(fc="#ffb3b3", ec="none", label="nodata (scan canvas)"))
+    handles.append(patches.Patch(fc="#9ec5d8", ec="none", label="nodata (scan canvas)"))
     ax.legend(handles=handles, loc="best", fontsize=7)
 
 
@@ -425,7 +425,7 @@ def plot_restitution_sheet(fitting_class: FittingClass, entity: str | None = Non
              f"generation: {gen or 'untagged'}  |  rendered {_dt.datetime.now().strftime('%Y-%m-%d %H:%M')}")
     fig.suptitle(title, fontsize=12)
     lines = [f"strategy: {name}"]
-    cmap = plt.get_cmap("gray").copy(); cmap.set_bad("#ffb3b3")
+    cmap = plt.get_cmap("gray").copy(); cmap.set_bad("#9ec5d8")
     try:
         with rasterio.open(rf) as src:
             H, W = src.height, src.width

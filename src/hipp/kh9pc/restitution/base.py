@@ -122,6 +122,16 @@ def datum_control_points(x, top_model, bottom_model, sx: float, top_dst: float, 
     return src, dst
 
 
+def warp_mode_of(strategy) -> str:
+    """The warp mode a strategy INSTANCE carries; "shear" when it carries none.
+
+    ``warp_mode`` is a dataclass field, so its default lives on the class: ``getattr`` on a strategy
+    pickled before the field existed returns the class default ("rotate") although that frame was
+    delivered with the row-only warp. Read the instance, never the class.
+    """
+    return str(vars(strategy).get("warp_mode", "shear"))
+
+
 class DetectionError(Exception):
     """Raised when no valid detections are found during fitting."""
 
@@ -227,6 +237,7 @@ class RestitutionStrategy(FittingClass):
             "edges_rect": [self._left_dst_ - ox, self._right_dst_ - ox],
             "canvas_pitch_um": [CANVAS_PITCH_UM, CANVAS_PITCH_UM],
             "edge_classes": dict(getattr(self, "_edge_class_", {})),
+            "warp_mode": str(vars(tf).get("warp_mode", "shear")),
             "source_raster": str(tf.raster_filepath),
         }
         return ext, side
@@ -288,6 +299,9 @@ class Transformation:
     deformation: Callable[[NDArray[np.float32]], NDArray[np.float32]]
     crop_offset: tuple[float, float] = (0, 0)
     output_size: tuple[int, int] = (0, 0)
+    # how the datum was taken to constant rows ("rotate" | "shear", see datum_control_points); a
+    # Transformation pickled before 2026-11-29 has no such attribute and was built with "shear"
+    warp_mode: str = "shear"
 
     def inverse_remap(self, coords: NDArray[np.float32]) -> NDArray[np.float32]:
         """Translate coords by ``crop_offset`` then apply ``deformation``."""

@@ -25,7 +25,7 @@ from hipp.image import SubImage, remap_tif_blockwise
 from hipp.kh9pc.restitution.base import _InwardEnvelopeModel, _featureless_edge, fit_ransac_poly, tps_from_estimate
 from hipp.kh9pc.restitution.base import scan_scale
 from hipp.kh9pc.restitution.base import DEFAULT_OUTPUT_HEIGHT, DetectionError, RestitutionStrategy, Transformation
-from hipp.kh9pc.restitution.base import datum_control_points
+from hipp.kh9pc.restitution.base import datum_control_points, warp_mode_of
 from hipp.kh9pc.restitution.poly_strategy import PolyStrategy
 
 logger = logging.getLogger(__name__)
@@ -100,7 +100,8 @@ class CollimationStrategy(RestitutionStrategy):
     # How the datum is taken to constant rows (base.datum_control_points): "rotate" pairs the two datum
     # points on one film cross-section (the normal of the datum), "shear" the two points of one scan column
     # (the rule until 2026-11-29, which leaves a tilted frame sheared along the scan). A strategy pickled
-    # before this field existed has no such attribute and is read as "shear": that is how it was delivered.
+    # before this field existed carries no such attribute and is read as "shear" (base.warp_mode_of reads the
+    # INSTANCE; the class default below would say "rotate"): that is how it was delivered.
     warp_mode: str = "rotate"
     stride: int = 10
     refinement_fraction: float = 0.10
@@ -1067,7 +1068,7 @@ class CollimationStrategy(RestitutionStrategy):
         # control points along the NORMAL of the datum (a local rotation), not along scan columns
         # (a shear): see base.datum_control_points
         src, dst = datum_control_points(x, self.top_.model, self.bottom_.model, sx, top, bot,
-                                        mode=getattr(self, "warp_mode", "shear"))
+                                        mode=warp_mode_of(self))
         # x: source px * sx = canvas px at CANVAS_PITCH_UM; y: the detected line pair
         # maps to exactly collimation_line_dist canvas px. The implied y scale from
         # the lines vs the metadata pitch is a free consistency check:
@@ -1195,6 +1196,7 @@ class CollimationStrategy(RestitutionStrategy):
             deformation,
             crop_offset=crop_offset,
             output_size=(output_width, output_height),
+            warp_mode=warp_mode_of(self),
         )
 
     def transform(self, output_path: str | Path) -> None:

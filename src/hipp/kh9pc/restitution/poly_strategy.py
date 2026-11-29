@@ -25,7 +25,7 @@ from hipp.kh9pc.redaction_mask import detect_ruptures_skip_redacted, redacted_re
 from hipp.kh9pc.restitution.base import _InwardEnvelopeModel, detect_content_edges, fit_ransac_poly, tps_from_estimate
 from hipp.kh9pc.restitution.base import scan_scale
 from hipp.kh9pc.restitution.base import DEFAULT_OUTPUT_HEIGHT, RestitutionStrategy, Transformation
-from hipp.kh9pc.restitution.base import datum_control_points
+from hipp.kh9pc.restitution.base import datum_control_points, warp_mode_of
 from hipp.kh9pc.restitution.frame_edge import FrameEdgeFit, FrameEdgeParams, fit_frame_edges, margin_block_stats
 from hipp.kh9pc.restitution.vertical_detector import VerticalDetector
 
@@ -90,7 +90,8 @@ class PolyStrategy(RestitutionStrategy):
     # How the datum is taken to constant rows (base.datum_control_points): "rotate" pairs the two datum
     # points on one film cross-section (the normal of the datum), "shear" the two points of one scan column
     # (the rule until 2026-11-29, which leaves a tilted frame sheared along the scan). A strategy pickled
-    # before this field existed has no such attribute and is read as "shear": that is how it was delivered.
+    # before this field existed carries no such attribute and is read as "shear" (base.warp_mode_of reads the
+    # INSTANCE; the class default below would say "rotate"): that is how it was delivered.
     warp_mode: str = "rotate"
     min_inliers_threshold: float = 0.5
     output_width: int | None = None
@@ -557,7 +558,7 @@ class PolyStrategy(RestitutionStrategy):
         # control points along the NORMAL of the datum (a local rotation), not along scan columns
         # (a shear): see base.datum_control_points
         src, dst = datum_control_points(x, top_model, bot_model, sx, top * sy, bot * sy,
-                                        mode=getattr(self, "warp_mode", "shear"))
+                                        mode=warp_mode_of(self))
 
         # inverse source destination (important)
         deformation = tps_from_estimate(dst, src)
@@ -615,6 +616,7 @@ class PolyStrategy(RestitutionStrategy):
             deformation,
             crop_offset=crop_offset,
             output_size=(output_width, output_height),
+            warp_mode=warp_mode_of(self),
         )
 
     def transform(self, output_path: str | Path) -> None:

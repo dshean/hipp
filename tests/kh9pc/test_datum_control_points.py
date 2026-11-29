@@ -9,7 +9,9 @@ times their distance; pairing the datum points along the normal of the datum rem
 import numpy as np
 import pytest
 
-from hipp.kh9pc.restitution.base import datum_control_points, tps_from_estimate
+from hipp.kh9pc.restitution.base import datum_control_points, tps_from_estimate, warp_mode_of
+from hipp.kh9pc.restitution.collimation_strategy import CollimationStrategy
+from hipp.kh9pc.restitution.poly_strategy import PolyStrategy
 
 # scikit-image's thin-plate spline calls a SciPy function deprecated in SciPy 1.18
 pytestmark = pytest.mark.filterwarnings("ignore:.*is deprecated in favor of.*scipy.spatial.distance.*:DeprecationWarning")
@@ -92,3 +94,20 @@ def test_unknown_mode_is_refused() -> None:
     top, bot = _line_models(0.0)
     with pytest.raises(ValueError):
         datum_control_points(np.linspace(0, 1000, 5), top, bot, 1.0, 0.0, H, mode="rigid")
+
+
+@pytest.mark.parametrize("cls", [PolyStrategy, CollimationStrategy])
+def test_a_strategy_pickled_before_the_field_existed_is_read_as_shear(cls) -> None:
+    """The default of a dataclass field lives on the CLASS. A strategy fitted before ``warp_mode``
+    existed has no such instance attribute, and ``getattr`` would answer with the class default
+    ("rotate") for a frame that was delivered with the row-only warp."""
+    import pickle
+
+    new = cls()
+    assert warp_mode_of(new) == "rotate"
+    old = pickle.loads(pickle.dumps(new))
+    del old.__dict__["warp_mode"]                       # what an older pickle looks like
+    assert getattr(old, "warp_mode") == "rotate"        # the trap
+    assert warp_mode_of(old) == "shear"
+    new.warp_mode = "shear"
+    assert warp_mode_of(pickle.loads(pickle.dumps(new))) == "shear"

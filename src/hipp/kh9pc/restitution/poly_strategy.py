@@ -25,6 +25,7 @@ from hipp.kh9pc.redaction_mask import detect_ruptures_skip_redacted, redacted_re
 from hipp.kh9pc.restitution.base import _InwardEnvelopeModel, detect_content_edges, fit_ransac_poly, tps_from_estimate
 from hipp.kh9pc.restitution.base import scan_scale
 from hipp.kh9pc.restitution.base import DEFAULT_OUTPUT_HEIGHT, RestitutionStrategy, Transformation
+from hipp.kh9pc.restitution.base import datum_control_points
 from hipp.kh9pc.restitution.frame_edge import FrameEdgeFit, FrameEdgeParams, fit_frame_edges, margin_block_stats
 from hipp.kh9pc.restitution.vertical_detector import VerticalDetector
 
@@ -86,6 +87,11 @@ class PolyStrategy(RestitutionStrategy):
     ransac_residual_threshold: float = 80.0
     ransac_max_trials: int = 1000
     grid_shape: tuple[int, int] = (100, 50)
+    # How the datum is taken to constant rows (base.datum_control_points): "rotate" pairs the two datum
+    # points on one film cross-section (the normal of the datum), "shear" the two points of one scan column
+    # (the rule until 2026-11-29, which leaves a tilted frame sheared along the scan). A strategy pickled
+    # before this field existed has no such attribute and is read as "shear": that is how it was delivered.
+    warp_mode: str = "rotate"
     min_inliers_threshold: float = 0.5
     output_width: int | None = None
     # None -> canonical KH9ImageSpec height (ed2c30e port); set only to override
@@ -548,11 +554,10 @@ class PolyStrategy(RestitutionStrategy):
                 _cls.get("top"), _cls.get("bottom"), abs(_spec_gap) / 2.0)
 
         # destination (canvas) coordinates: straightened edges, scaled to the canvas pitch
-        y_top_dst = np.full_like(x, top * sy)
-        y_bot_dst = np.full_like(x, bot * sy)
-
-        src = np.column_stack((np.concatenate((x, x)), np.concatenate((y_top_src, y_bot_src))))
-        dst = np.column_stack((np.concatenate((x * sx, x * sx)), np.concatenate((y_top_dst, y_bot_dst))))
+        # control points along the NORMAL of the datum (a local rotation), not along scan columns
+        # (a shear): see base.datum_control_points
+        src, dst = datum_control_points(x, top_model, bot_model, sx, top * sy, bot * sy,
+                                        mode=getattr(self, "warp_mode", "shear"))
 
         # inverse source destination (important)
         deformation = tps_from_estimate(dst, src)

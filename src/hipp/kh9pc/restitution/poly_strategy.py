@@ -597,6 +597,7 @@ class PolyStrategy(RestitutionStrategy):
         self._crop_bot_ = float(crop_bot)
         # the models the warp was built from, for QC (the figure must draw what was delivered)
         self._delivered_models_ = {"top": top_model, "bottom": bot_model}
+        self._delivered_class_ = dict(_cls)
 
         # x: strength-weighted crop centre from the vertical detector (== left - pad_x when
         # both edges are equally strong); y: detected height centred in the spec height

@@ -171,7 +171,7 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
         detector.transformation_      # cached; does not re-fit
     except Exception:  # noqa: BLE001 - a figure must never take the run down
         pass
-    _cls_all = getattr(detector, "_edge_class_", {})
+    _cls_all = getattr(detector, "_delivered_class_", getattr(detector, "_edge_class_", {}))
     if _cls_all:
         _mixed = ("rupture" in _cls_all.values()) and (len(set(_cls_all.values())) > 1)
         fig.suptitle("edge-model classes: top=%s bottom=%s%s"
@@ -202,7 +202,7 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
                 color="tab:blue", linewidth=1, linestyle=":",
                 label=("frame-edge model (detector)" if getattr(detector, "frame_edge_fit_", None) is not None
                        else "rupture model (detector)"))
-        _cls = getattr(detector, "_edge_class_", {}).get(side)
+        _cls = getattr(detector, "_delivered_class_", getattr(detector, "_edge_class_", {})).get(side)
         # the model the warp was built from; recomputing _content_edge_model here drew the NATIVE
         # class under a "DELIVERED" label and overwrote the class record (found 2026-11-29)
         _delivered = getattr(detector, "_delivered_models_", {}).get(side)
@@ -367,19 +367,30 @@ def _poly_context_panel(ax, poly: PolyStrategy, src, side: str, crop_rows: tuple
     pts = result.ruptures_global
     xs = np.linspace(float(pts[:, 0].min()), float(pts[:, 0].max()), 200)
     inl = result.model.inlier_mask_
-    ax.scatter(pts[~inl, 0], pts[~inl, 1], s=8, c="red", label="rupture outliers")
-    ax.scatter(pts[inl, 0], pts[inl, 1], s=8, c="green", label="rupture inliers")
+    _what = "frame-edge" if getattr(poly, "frame_edge_fit_", None) is not None else "rupture"
+    ax.scatter(pts[~inl, 0], pts[~inl, 1], s=8, c="red", label="%s outliers" % _what)
+    ax.scatter(pts[inl, 0], pts[inl, 1], s=8, c="green", label="%s inliers" % _what)
     ax.plot(xs, np.asarray(result.model.predict(xs.reshape(-1, 1))).ravel(),
-            color="tab:blue", lw=1.0, ls=":", label="rupture model (detector)")
-    # The DELIVERED model is whatever the live policy resolved -- read the recorded class,
-    # never re-derive it here (a figure that re-picks can name a model the warp never used).
-    cls = getattr(poly, "_edge_class_", {}).get(side)
-    try:
-        delivered, _ = poly._content_edge_model(side)
-        ax.plot(xs, np.asarray(delivered.predict(xs.reshape(-1, 1))).ravel(),
-                color="blue", lw=1.8, label="DELIVERED geometry (%s)" % (cls or "?"))
-    except Exception:  # noqa: BLE001 - a figure must never take the run down
-        pass
+            color="tab:blue", lw=1.0, ls=":", label="%s model (detector)" % _what)
+    # The DELIVERED model is the one the warp was built from, recorded by _compute_transformation.
+    # Until 2026-11-29 this panel called _content_edge_model() again, which drew the NATIVE pick
+    # (often a runaway oracle parabola) under the DELIVERED label and overwrote the class record,
+    # whatever the policy had delivered. Strategies pickled before that date have no record and
+    # keep the old path.
+    delivered = getattr(poly, "_delivered_models_", {}).get(side)
+    cls = getattr(poly, "_delivered_class_", {}).get(side) if delivered is not None else None
+    if delivered is None:
+        cls = getattr(poly, "_edge_class_", {}).get(side)
+        try:
+            delivered, _ = poly._content_edge_model(side)
+        except Exception:  # noqa: BLE001 - a figure must never take the run down
+            delivered = None
+    if delivered is not None:
+        try:
+            ax.plot(xs, np.asarray(delivered.predict(xs.reshape(-1, 1))).ravel(),
+                    color="blue", lw=1.8, label="DELIVERED geometry (%s)" % (cls or "?"))
+        except Exception:  # noqa: BLE001
+            pass
     if crop_rows is not None and crop_rows[0 if side == "top" else 1] is not None:
         cr = float(crop_rows[0 if side == "top" else 1])
         ax.axhline(cr, color="red", lw=1.4, ls="--", label="delivered crop row %d (source px)" % int(cr))

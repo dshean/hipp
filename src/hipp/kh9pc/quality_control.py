@@ -331,7 +331,8 @@ def _collimation_context_panel(ax, detector: CollimationStrategy, src, side: str
 
 
 def _poly_context_panel(ax, poly: PolyStrategy, src, side: str, crop_rows: tuple | None = None,
-                        context_px: int = 1500, out_cols: int = 1400, out_rows: int = 700) -> None:
+                        context_px: int = 1500, out_cols: int = 1400, out_rows: int = 700,
+                        crop_curve=None) -> None:
     """One margin of a PolyStrategy frame, the CollimationStrategy panel's counterpart.
 
     Added 2026-09-18 (dshean: "I need to see both top and bottom on
@@ -391,9 +392,19 @@ def _poly_context_panel(ax, poly: PolyStrategy, src, side: str, crop_rows: tuple
                     color="blue", lw=1.8, label="DELIVERED geometry (%s)" % (cls or "?"))
         except Exception:  # noqa: BLE001
             pass
-    if crop_rows is not None and crop_rows[0 if side == "top" else 1] is not None:
+    # The canvas edge, mapped back into the scan. The warp takes the delivered edge CURVES to two constant rows, so
+    # in source rows the crop is a curve between them, not a row: a horizontal line drawn here read as a straight
+    # cut through a tilted frame (650 rows of tilt on one frame, 2026-11-29). The row form is kept only for a
+    # strategy without both delivered models.
+    if crop_curve is not None:
+        try:
+            ax.plot(xs, np.asarray(crop_curve(side, xs)).ravel(), color="red", lw=1.4, ls="--",
+                    label="delivered crop (canvas edge mapped into the scan)")
+        except Exception:  # noqa: BLE001
+            crop_curve = None
+    if crop_curve is None and crop_rows is not None and crop_rows[0 if side == "top" else 1] is not None:
         cr = float(crop_rows[0 if side == "top" else 1])
-        ax.axhline(cr, color="red", lw=1.4, ls="--", label="delivered crop row %d (source px)" % int(cr))
+        ax.axhline(cr, color="red", lw=1.4, ls="--", label="delivered crop row %d (straightened rows)" % int(cr))
     ax.set_xlim(extent[0], extent[1]); ax.set_ylim(extent[2], extent[3])
     ax.set_title("%s margin (source rows %d-%d; class %s)" % (side, r0, r1, cls or "?"), fontsize=10)
     ax.set_xlabel("column (full-res px)"); ax.set_ylabel("row (full-res px)")
@@ -454,16 +465,49 @@ def plot_restitution_sheet(fitting_class: FittingClass, entity: str | None = Non
                 except Exception:  # noqa: BLE001
                     pass
             off = getattr(sel, "crop_offset_from_line", 75)
+            # The top/bottom datum and the delivered crop as functions of the source column, for either strategy
+            # (2026-11-29). Line-based: the fitted lines and lines -/+ the crop offset. Edge-based: the delivered
+            # edge models and the canvas edges mapped back through the warp, which takes the two edge curves to
+            # the constant rows _top_dst_ / _bot_dst_ (canvas px) and is linear in between. Before this an
+            # edge-based sheet had no crop on the overview, no native tiles and no corners: a third of the page
+            # was blank, and the crop was drawn as a horizontal row across a tilted frame.
+            edge_fn = crop_fn = None; datum_name, datum_color = "collimation line", "lime"
+            if is_col:
+                def edge_fn(side, xv):
+                    m = sel.top_.model if side == "top" else sel.bottom_.model
+                    return np.asarray(m.predict(np.asarray(xv, float).reshape(-1, 1))).ravel()
+
+                def crop_fn(side, xv):
+                    return edge_fn(side, xv) + (-off if side == "top" else off)
+            elif poly is not None and getattr(poly, "is_fitted", False):
+                try:
+                    from hipp.kh9pc.restitution.base import scan_scale
+                    _trp = poly.transformation_          # cached; does not re-fit
+                    _syp = float(scan_scale(poly.scan_pitch_um, poly.raster_filepath_)[1])
+                    _dm = getattr(poly, "_delivered_models_", {})
+                    _t0, _b0 = float(poly._top_dst_) / _syp, float(poly._bot_dst_) / _syp
+                    _c = {"top": _trp.crop_offset[1] / _syp, "bottom": (_trp.crop_offset[1] + _trp.output_size[1]) / _syp}
+                    if _dm.get("top") is not None and _dm.get("bottom") is not None and _b0 > _t0:
+                        def edge_fn(side, xv):
+                            return np.asarray(_dm[side].predict(np.asarray(xv, float).reshape(-1, 1))).ravel()
+
+                        def crop_fn(side, xv):
+                            yt_, yb_ = edge_fn("top", xv), edge_fn("bottom", xv)
+                            return yt_ + (_c[side] - _t0) / (_b0 - _t0) * (yb_ - yt_)
+                        datum_name, datum_color = "frame edge (delivered)", "blue"
+                except Exception:  # noqa: BLE001 - a figure must never take the run down
+                    edge_fn = crop_fn = None
             # ---- 1: raw mosaic overview + crop polygon ----
             ax = fig.add_subplot(gs[0, :])
             ov = _read_decimated(src, Window(0, 0, W, H), 2400, max(60, int(2400 * H / W)))
             nod = ov <= 0; v = ov[~nod]; vmin, vmax = (np.percentile(v, [2, 98]) if v.size else (0, 255))
             ax.imshow(np.ma.masked_where(nod, ov), cmap=cmap, aspect="auto", extent=[0, W, H, 0], vmin=vmin, vmax=vmax, interpolation="nearest")
-            if is_col:
+            if edge_fn is not None:
                 xs = np.linspace(left if left is not None else 0, right if right is not None else W, 200)
-                yt = np.asarray(sel.top_.model.predict(xs.reshape(-1, 1))).ravel(); yb = np.asarray(sel.bottom_.model.predict(xs.reshape(-1, 1))).ravel()
-                ax.plot(xs, yt, color="lime", lw=1.0, label="collimation lines (fit)"); ax.plot(xs, yb, color="lime", lw=1.0)
-                ax.plot(xs, yt - off, color="red", lw=0.9, ls=":", label=f"delivered crop (lines -/+ {off} px)"); ax.plot(xs, yb + off, color="red", lw=0.9, ls=":")
+                yt = edge_fn("top", xs); yb = edge_fn("bottom", xs)
+                ax.plot(xs, yt, color=datum_color, lw=1.0, label=f"{datum_name}s (fit)"); ax.plot(xs, yb, color=datum_color, lw=1.0)
+                _cl = f"delivered crop (lines -/+ {off} px)" if is_col else "delivered crop (canvas edges mapped into the scan)"
+                ax.plot(xs, crop_fn("top", xs), color="red", lw=0.9, ls=":", label=_cl); ax.plot(xs, crop_fn("bottom", xs), color="red", lw=0.9, ls=":")
             if left is not None:
                 ax.axvline(left, color="cyan", lw=0.9, ls="--", label=f"vertical edges (left {int(left)}, right {int(right)})"); ax.axvline(right, color="cyan", lw=0.9, ls="--")
             ax.set_title(f"raw mosaic {W}x{H} + delivered crop", fontsize=10); ax.legend(loc="lower right", fontsize=7, framealpha=0.85)
@@ -498,7 +542,7 @@ def plot_restitution_sheet(fitting_class: FittingClass, entity: str | None = Non
                     pass
                 for k, side in enumerate(["top", "bottom"]):
                     axp = fig.add_subplot(gs[1 + k, 0]); axm = fig.add_subplot(gs[1 + k, 1:], sharey=axp)
-                    _poly_context_panel(axm, poly, src, side, crop_rows=_crop_rows)
+                    _poly_context_panel(axm, poly, src, side, crop_rows=_crop_rows, crop_curve=crop_fn)
                     r0, r1 = (int(axm.get_ylim()[1]), int(axm.get_ylim()[0]))
                     prof = _read_decimated(src, Window(0, max(0, r0), W, max(1, r1 - r0)), 512, max(1, r1 - r0))
                     med = np.array([np.median(row[row > 0]) if (row > 0).any() else np.nan for row in prof])
@@ -527,40 +571,39 @@ def plot_restitution_sheet(fitting_class: FittingClass, entity: str | None = Non
                 axc.set_ylabel("col median DN", fontsize=7); axc.tick_params(labelsize=7); axc.set_xlim(w0, w1)
             # ---- 5: native-resolution zoom tiles on the lines: TOP tiles above the corner
             #         block, BOTTOM tiles below it (dshean 2026-08-26) ----
-            if is_col:
+            if edge_fn is not None:
                 x0 = left if left is not None else 0; x1 = right if right is not None else W
                 xs4 = np.linspace(x0 + 0.1 * (x1 - x0), x1 - 0.1 * (x1 - x0), 4)
                 for k, side in enumerate(["top", "bottom"]):
                     gsr = gs[4 if side == "top" else 6, :].subgridspec(1, 4)
-                    r_ = sel.top_ if side == "top" else sel.bottom_
                     for n, xc in enumerate(xs4):
-                        yc = float(np.asarray(r_.model.predict(np.array([[xc]]))).ravel()[0])
+                        yc = float(edge_fn(side, [xc])[0]); ycrop = float(crop_fn(side, [xc])[0])
                         c0, rr0 = int(max(0, xc - 512)), int(max(0, yc - 512)); win = Window(c0, rr0, min(1024, W - c0), min(1024, H - rr0))
                         tile = src.read(1, window=win).astype(np.float32)
                         axz = fig.add_subplot(gsr[0, n]); nod = tile <= 0; v = tile[~nod]
                         vmin, vmax = (np.percentile(v, [2, 98]) if v.size else (0, 255))
                         axz.imshow(np.ma.masked_where(nod, tile), cmap=cmap, extent=[c0, c0 + win.width, rr0 + win.height, rr0], vmin=vmin, vmax=vmax, interpolation="nearest")
-                        axz.axhline(yc, color="lime", lw=0.8); axz.axhline(yc - off if side == "top" else yc + off, color="red", lw=0.8, ls=":")
-                        axz.set_title(f"{side} line @x={xc/1e3:.0f}k NATIVE", fontsize=7); axz.set_xticks([]); axz.set_yticks([])
+                        axz.axhline(yc, color=datum_color, lw=0.8); axz.axhline(ycrop, color="red", lw=0.8, ls=":")
+                        axz.set_title(f"{side} {datum_name} @x={xc/1e3:.0f}k NATIVE", fontsize=7); axz.set_xticks([]); axz.set_yticks([])
                 # ---- 5b: the four crop CORNERS at native resolution, 2x2 in their relative
                 #          positions (dshean 2026-08-26): vertical exposure edge (cyan), collimation
                 #          line (lime), delivered crop (red) ----
                 gs5b = gs[5, :].subgridspec(2, 2)
-                corners = [("top-left", left, sel.top_, "top", 0, 0), ("top-right", right, sel.top_, "top", 0, 1),
-                           ("bottom-left", left, sel.bottom_, "bottom", 1, 0), ("bottom-right", right, sel.bottom_, "bottom", 1, 1)]
-                for lab, xc_, r_, side, gr, gc in corners:
+                corners = [("top-left", left, "top", 0, 0), ("top-right", right, "top", 0, 1),
+                           ("bottom-left", left, "bottom", 1, 0), ("bottom-right", right, "bottom", 1, 1)]
+                for lab, xc_, side, gr, gc in corners:
                     axz = fig.add_subplot(gs5b[gr, gc])
                     if xc_ is None:
                         axz.axis("off"); axz.text(0.5, 0.5, f"{lab}: n/a", ha="center", va="center", fontsize=8); continue
-                    xc_ = float(min(max(xc_, 0), W)); yc = float(np.asarray(r_.model.predict(np.array([[xc_]]))).ravel()[0])
+                    xc_ = float(min(max(xc_, 0), W)); yc = float(edge_fn(side, [xc_])[0]); ycrop = float(crop_fn(side, [xc_])[0])
                     half = 1024
                     c0 = int(min(max(0, xc_ - half), max(0, W - 2 * half))); rr0 = int(min(max(0, yc - half), max(0, H - 2 * half)))
                     win = Window(c0, rr0, min(2 * half, W - c0), min(2 * half, H - rr0))
                     tile = src.read(1, window=win).astype(np.float32); nod = tile <= 0; v = tile[~nod]
                     vmin, vmax = (np.percentile(v, [2, 98]) if v.size else (0, 255))
                     axz.imshow(np.ma.masked_where(nod, tile), cmap=cmap, extent=[c0, c0 + win.width, rr0 + win.height, rr0], vmin=vmin, vmax=vmax, interpolation="nearest")
-                    axz.axvline(xc_, color="cyan", lw=1.0, ls="--"); axz.axhline(yc, color="lime", lw=0.9)
-                    axz.axhline(yc - off if side == "top" else yc + off, color="red", lw=0.9, ls=":")
+                    axz.axvline(xc_, color="cyan", lw=1.0, ls="--"); axz.axhline(yc, color=datum_color, lw=0.9)
+                    axz.axhline(ycrop, color="red", lw=0.9, ls=":")
                     axz.set_title(f"{lab} corner NATIVE (x {xc_/1e3:.1f}k, y {yc:.0f})", fontsize=8); axz.tick_params(labelsize=7)
             # ---- 6: final product ----
             axf = fig.add_subplot(gs[7, :])

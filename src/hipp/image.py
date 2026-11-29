@@ -581,6 +581,20 @@ class SubImage:
         """Convert global raster pixel coordinates to local sub-image coordinates."""
         return (pts - self._offset) / self._scale
 
+    def to_global_center(self, pts: NDArray[np.floating]) -> NDArray[np.floating]:
+        """Global coordinates of the CENTRE of the source block behind each local pixel.
+
+        A local pixel ``i`` of a decimated read stands for the source pixels ``i * scale`` to
+        ``(i + 1) * scale - 1``, whose mean index is ``i * scale + (scale - 1) / 2``. ``to_global``
+        returns the FIRST pixel of that block, which places a feature located on the decimated
+        grid half a block low and half a block left. Use this for anything that is fitted.
+        """
+        return pts * self._scale + self._offset + (self._scale - 1.0) / 2.0
+
+    def to_local_center(self, pts: NDArray[np.floating]) -> NDArray[np.floating]:
+        """Inverse of ``to_global_center``."""
+        return (pts - self._offset - (self._scale - 1.0) / 2.0) / self._scale
+
     def to_global_x(self, x: NDArray[np.floating] | float) -> NDArray[np.floating] | float:
         """Convert local sub-image x coordinate(s) to global raster x coordinate(s)."""
         return x * float(self._scale[0]) + float(self._offset[0])

@@ -609,7 +609,10 @@ class PolyStrategy(RestitutionStrategy):
         # both edges are equally strong); y: detected height centred in the spec height
         _c = getattr(self.vertical_detector, "crop_center_", None)
         x0 = (_c * sx - output_width / 2) if _c is not None else (left - pad_x)
-        crop_offset = (int(x0), int(crop_top - pad_y))
+        # y is NOT truncated (2026-11-29): int(crop_top - pad_y) left the frame centre 0.5 to 1.5 rows off the
+        # canvas centre, a different amount on every frame. crop_top - pad_y is the frame centre minus
+        # output_height / 2; the canvas centre in pixel-index coordinates is (output_height - 1) / 2.
+        crop_offset = (int(x0), float(crop_top - pad_y + 0.5))
 
         return Transformation(
             self.raster_filepath_,

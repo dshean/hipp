@@ -756,7 +756,7 @@ class CollimationStrategy(RestitutionStrategy):
             for c in range(ncol):
                 idx, pr = detect_collimation_candidates(band[:, c], mpw, k=3)
                 if idx.size:
-                    d = np.abs(idx * st + r0 - pred[c])
+                    d = np.abs((idx + 0.5) * st - 0.5 + r0 - pred[c])     # block centres, like the fitted line
                     j = int(np.argmin(d))
                     if d[j] <= prior_px:
                         prom[c] = float(pr[j])
@@ -1103,7 +1103,7 @@ class CollimationStrategy(RestitutionStrategy):
         # pixel-index coordinates is (eh - 1) / 2. Until 2026-11-29 this was int(y_center - eh / 2), which
         # put the lines at canvas rows 1 and eh instead of 0 and eh - 1: the datum sat one row low on every
         # line-based frame.
-        crop_top = int(round(y_center - (eh - 1) / 2.0))
+        crop_top = y_center - (eh - 1) / 2.0     # a float: whole for the usual odd height, never rounded by parity
         crop_bot = crop_top + eh
         output_height = eh
         output_width = self.output_width or ew

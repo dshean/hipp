@@ -216,7 +216,10 @@ class RestitutionStrategy(FittingClass):
             if got != cached:
                 raise RuntimeError(
                     "%s: recomputed transformation %s != pickled %s -- the environment (POLY_EDGE_CLASS_POLICY, "
-                    "KH9_IMAGE_HEIGHT_PX, KH9_SECTOR_WIDTH_PX) is not the one the block was restituted under"
+                    "KH9_IMAGE_HEIGHT_PX, KH9_SECTOR_WIDTH_PX) is not the one the block was restituted under, or the "
+                    "strategy was pickled by a library that centred the canvas differently (before 2026-11-29 the "
+                    "row offset was one row lower on line-based frames and truncated on edge-based ones): use the "
+                    "library the block was restituted with"
                     % (getattr(self, "raster_filepath_", "?"), got, cached))
         rail_px = int(rail_px)
         ext = dataclasses.replace(

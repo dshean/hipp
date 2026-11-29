@@ -1,0 +1,153 @@
+"""Image-frame edge detection (``hipp.kh9pc.restitution.frame_edge``).
+
+The scans show, from outside the film inward: scanner background, the unexposed film
+border, the image. A fixed DN threshold finds the image edge only where the border is
+darker than the threshold; with a brighter border its first crossing is the OUTER film
+edge. These tests build that case and the dark-image case, and check that the detector
+returns the image edges, that the outer film edges are not selected, and that a line
+pair which does not sit at the image edges is refused as collimation lines.
+"""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import rasterio
+from rasterio.windows import Window
+
+from hipp.image import SubImage
+from hipp.kh9pc.restitution.base import detect_ruptures, fit_ransac_poly
+from hipp.kh9pc.restitution.collimation_strategy import CollimationResult, CollimationStrategy
+from hipp.kh9pc.restitution.frame_edge import FrameEdgeParams, detect_frame_edges, transition_candidates
+
+H, W = 6400, 8192
+FILM_TOP, FILM_BOT = 300, 6100  # outer film edges
+FRAME_H = 4200  # image height
+PARAMS = FrameEdgeParams(block=16, depth_px=2800, frame_height_px=float(FRAME_H))
+
+
+def _edge_top(x: np.ndarray) -> np.ndarray:
+    """True top image edge: tilted and curved, as on a scanned frame."""
+    u = x / W
+    return 1000.0 + 120.0 * u - 160.0 * u * u
+
+
+def _write_frame(path: Path, *, border_dn: int, image: str = "textured", marks: bool = True) -> None:
+    rng = np.random.default_rng(1)
+    img = np.zeros((H, W), np.uint8)  # scanner background
+    img[FILM_TOP:FILM_BOT] = np.clip(rng.normal(border_dn, 2.0, size=(FILM_BOT - FILM_TOP, W)), 0, 255).astype(np.uint8)
+    rows = np.arange(H)[:, None]
+    top = _edge_top(np.arange(W, dtype=float))[None, :]
+    inside = (rows >= top) & (rows < top + FRAME_H)
+    if image == "textured":
+        # scene texture at a scale of tens of px, which survives the 4 x 4 block average
+        coarse = rng.integers(40, 230, size=(H // 32 + 1, W // 32 + 1)).astype(np.float32)
+        scene = np.kron(coarse, np.ones((32, 32), np.float32))[:H, :W]
+    else:  # a dark, featureless scene only slightly brighter than the border
+        scene = np.full((H, W), border_dn + 12.0, np.float32)
+    scene = np.clip(scene + rng.normal(0, 3.0, size=(H, W)), 0, 255)
+    img[inside] = scene[inside].astype(np.uint8)
+    if marks:  # a bright mark row inside the border and a glint on the film edge
+        img[FILM_TOP + 250 : FILM_TOP + 290, ::7] = 230
+        img[FILM_TOP : FILM_TOP + 6] = 200
+    with rasterio.open(path, "w", driver="GTiff", width=W, height=H, count=1, dtype="uint8", tiled=True) as dst:
+        dst.write(img, 1)
+
+
+def _check(fit, tol_px: float = 12.0) -> None:
+    assert fit is not None
+    x = np.linspace(200, W - 200, 50)
+    top = fit.top_model.predict(x.reshape(-1, 1))
+    bot = fit.bottom_model.predict(x.reshape(-1, 1))
+    assert np.abs(top - _edge_top(x)).max() < tol_px
+    assert np.abs(bot - (_edge_top(x) + FRAME_H)).max() < tol_px
+    assert abs(fit.separation_px - FRAME_H) < tol_px
+    assert min(fit.top_inlier_ratio, fit.bottom_inlier_ratio) > 0.6
+
+
+@pytest.mark.parametrize("border_dn", [4, 18, 40, 60])
+def test_frame_edges_do_not_depend_on_the_border_level(tmp_path: Path, border_dn: int) -> None:
+    p = tmp_path / "frame.tif"
+    _write_frame(p, border_dn=border_dn)
+    _check(detect_frame_edges(str(p), 0, W, params=PARAMS))
+
+
+def test_bright_border_puts_a_fixed_threshold_on_the_outer_film_edge(tmp_path: Path) -> None:
+    """The case the detector exists for: border DN 40 against the DN-20 threshold rule."""
+    p = tmp_path / "frame.tif"
+    _write_frame(p, border_dn=40, marks=False)
+    with rasterio.open(p) as src:
+        col = src.read(1, window=Window(W // 2, 0, 1, 2800)).ravel().astype(float)
+    first = int(detect_ruptures(col, 20, reverse_scan=True)[0])  # the production rule, scanning in from the top
+    assert abs(first - FILM_TOP) < 10  # the outer film edge, 700 px outside the image
+    _check(detect_frame_edges(str(p), 0, W, params=PARAMS))
+
+
+def test_dark_featureless_image_is_found_by_its_level(tmp_path: Path) -> None:
+    p = tmp_path / "frame.tif"
+    _write_frame(p, border_dn=30, image="flat", marks=False)
+    _check(detect_frame_edges(str(p), 0, W, params=PARAMS))
+
+
+def test_outer_film_edge_is_a_candidate_but_never_the_pair(tmp_path: Path) -> None:
+    """With a border brighter than the background the film edge is a transition too; only the
+    pair at the frame height is kept."""
+    p = tmp_path / "frame.tif"
+    _write_frame(p, border_dn=40, marks=False)
+    fit = detect_frame_edges(str(p), 0, W, params=PARAMS)
+    assert fit is not None and fit.candidates_per_block[0] > 1.5
+    assert abs(fit.separation_px - (FILM_BOT - FILM_TOP)) > 1000
+
+
+def test_no_pair_at_the_frame_height_is_no_fit(tmp_path: Path) -> None:
+    p = tmp_path / "frame.tif"
+    _write_frame(p, border_dn=40)
+    wrong = FrameEdgeParams(block=16, depth_px=2800, frame_height_px=3000.0)
+    assert detect_frame_edges(str(p), 0, W, params=wrong) is None
+
+
+def test_transition_candidates_are_ordered_from_outside() -> None:
+    nb, nr = 8, 600
+    med = np.zeros((nb, nr))
+    sd = np.zeros((nb, nr))
+    med[:, 100:] = 40.0  # film border from row 100
+    sd[:, 100:] = 0.5
+    med[:, 300:] = 150.0  # image from row 300
+    sd[:, 300:] = 20.0
+    pos = transition_candidates(med, sd, FrameEdgeParams())
+    assert np.allclose(pos[:, 0], 100, atol=3) and np.allclose(pos[:, 1], 300, atol=3)
+    assert np.isnan(pos[:, 2]).all()
+
+
+def test_line_pair_away_from_the_image_edges_is_not_collimation_lines(tmp_path: Path) -> None:
+    """Two lines at the right spacing but 600 px off the image edges (the false pair found on
+    film without edge lines) fail the fit; lines 100 px inside the edges pass."""
+    p = tmp_path / "frame.tif"
+    _write_frame(p, border_dn=40, marks=False)
+    fit = detect_frame_edges(str(p), 0, W, params=PARAMS)
+    assert fit is not None
+    x_cols = (np.arange(100) + 0.5) * W / 100
+
+    def strategy(shift: float) -> CollimationStrategy:
+        with rasterio.open(p) as src:
+            sub = SubImage(src, Window(0, 0, W, 300), out_shape=(1, 30, 100))
+        z = np.zeros((100, 2))
+
+        def line(rows: np.ndarray) -> CollimationResult:
+            m = fit_ransac_poly(x_cols, rows, degree=2, residual_threshold=80, max_trials=100)
+            return CollimationResult(z.astype(int), z.astype(int), z, 1.0, m, sub)
+
+        s = CollimationStrategy(scan_pitch_um=(7.0, 7.0))
+        s._results = {"top": line(_edge_top(x_cols) + 100 + shift), "bottom": line(_edge_top(x_cols) + FRAME_H - 100 + shift)}
+        s._separation_ok = True
+        s.poly_strategy = SimpleNamespace(  # type: ignore[assignment]
+            frame_edge_fit_=fit, is_failed=False, vertical_detector=SimpleNamespace(edges_=(0, W)))
+        s._check_lines_against_frame(p)
+        return s
+
+    good = strategy(0.0)
+    assert good._frame_inset_ok and good.frame_inset_px_ is not None
+    assert abs(good.frame_inset_px_[0] - 100) < 15 and abs(good.frame_inset_px_[1] - 100) < 15
+    bad = strategy(600.0)
+    assert not bad._frame_inset_ok and bad.is_failed

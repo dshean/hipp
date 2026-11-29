@@ -25,6 +25,7 @@ from hipp.kh9pc.redaction_mask import detect_ruptures_skip_redacted, redacted_re
 from hipp.kh9pc.restitution.base import _InwardEnvelopeModel, detect_content_edges, fit_ransac_poly, tps_from_estimate
 from hipp.kh9pc.restitution.base import scan_scale
 from hipp.kh9pc.restitution.base import DEFAULT_OUTPUT_HEIGHT, RestitutionStrategy, Transformation
+from hipp.kh9pc.restitution.frame_edge import FrameEdgeFit, FrameEdgeParams, fit_frame_edges, margin_block_stats
 from hipp.kh9pc.restitution.vertical_detector import VerticalDetector
 
 logger = logging.getLogger(__name__)
@@ -91,10 +92,18 @@ class PolyStrategy(RestitutionStrategy):
     output_height: int | None = None
     # (x_um, y_um) scanner pitch of this scan session; None -> raster tags or 1:1
     scan_pitch_um: tuple[float, float] | None = None
-    # 2026-09-18: which model class fed each side's delivered geometry -- "oracle" | "content" |
-    # "rupture". Populated by _content_edge_model(); read by _compute_transformation() for the
-    # mixed-class guard and written to the QC record so a datum shift is attributable.
+    # 2026-09-18: which model class fed each side's delivered geometry -- "frame" | "oracle" |
+    # "content" | "rupture". Populated by _content_edge_model(); read by _compute_transformation()
+    # for the mixed-class guard and written to the QC record so a datum shift is attributable.
     _edge_class_: dict = field(default_factory=dict)
+    # 2026-11-29: how the top and bottom edges are detected. "frame" = the image-frame edges of
+    # restitution/frame_edge.py (border-to-image transitions paired at the frame height, no DN
+    # constant). "rupture" = the first crossing of ``background_threshold`` coming in from outside
+    # the film, which is the image edge only where the unexposed border is darker than the threshold
+    # (on 247 frames of 12 blocks it was on the OUTER FILM EDGE on at least one side of 54); kept to
+    # reproduce products made before this date.
+    edge_detector: str = "frame"
+    frame_edge_params: FrameEdgeParams = field(default_factory=FrameEdgeParams)
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -103,7 +112,16 @@ class PolyStrategy(RestitutionStrategy):
 
     @property
     def is_failed(self) -> bool:
-        """True if either edge inlier ratio is below ``min_inliers_threshold``."""
+        """True if either edge inlier ratio is below ``min_inliers_threshold``, or the
+        frame-edge detector found no pair of edges at the frame height (the results then
+        hold the DN-threshold scan, which is not trusted as a delivered edge)."""
+        if getattr(self, "_frame_edge_failed_", False):
+            return True
+        fe = getattr(self, "frame_edge_fit_", None)
+        if fe is not None:
+            # judged on the frame-edge fit itself: CollimationStrategy replaces top_ / bottom_ with
+            # line-anchored exposure edges, which say nothing about a frame whose lines then failed
+            return min(fe.top_inlier_ratio, fe.bottom_inlier_ratio) < self.min_inliers_threshold
         return min(self.top_.inlier_ratio, self.bottom_.inlier_ratio) < self.min_inliers_threshold
 
     @property
@@ -136,21 +154,72 @@ class PolyStrategy(RestitutionStrategy):
             self.vertical_detector.scan_pitch_um = self.scan_pitch_um   # sweep width in this scan's px
             self.vertical_detector.fit(raster_filepath)
 
-        col_off, _ = self.vertical_detector.edges_
+        col_off, col_end = self.vertical_detector.edges_
         window_width = self.vertical_detector.detected_width_
+        if self.edge_detector not in ("frame", "rupture"):
+            raise ValueError("edge_detector must be 'frame' or 'rupture' (got %r)" % (self.edge_detector,))
+        #: the frame-edge fit behind top_ / bottom_ (None under edge_detector="rupture" or when it found no pair)
+        self.frame_edge_fit_: FrameEdgeFit | None = None
+        self._frame_edge_failed_ = False
 
         with rasterio.open(raster_filepath) as src:
             window_height = int(src.height * self.height_fraction)
             out_shape = (1, window_height // self.stride, self.grid_shape[0])
-
-            for side, window in {
-                "top": Window(col_off, 0, window_width, window_height),
-                "bottom": Window(col_off, src.height - window_height, window_width, window_height),
-            }.items():
-                sub_image = SubImage(src, window, out_shape)
-                self._results[side] = self._process_side(sub_image, side)
+            subs = {
+                side: SubImage(src, window, out_shape)
+                for side, window in {
+                    "top": Window(col_off, 0, window_width, window_height),
+                    "bottom": Window(col_off, src.height - window_height, window_width, window_height),
+                }.items()
+            }
+            fe: FrameEdgeFit | None = None
+            if self.edge_detector == "frame":
+                try:
+                    _, sy = scan_scale(self.scan_pitch_um, raster_filepath)
+                    med, sd, xc, depth, _ = margin_block_stats(src, int(col_off), int(col_end), self.frame_edge_params)
+                    fe = fit_frame_edges(med, sd, xc, depth, int(src.height), sy=float(sy), params=self.frame_edge_params)
+                except ValueError as exc:
+                    logger.warning("[PolyStrategy] frame-edge search not possible on %s: %s", Path(raster_filepath).name, exc)
+                if fe is None:
+                    self._frame_edge_failed_ = True
+                    logger.warning(
+                        "[PolyStrategy] %s: no pair of border-to-image transitions at the frame height -- "
+                        "the edge results hold the DN-threshold scan and the strategy reports FAILED",
+                        Path(raster_filepath).name)
+            if fe is not None:
+                self.frame_edge_fit_ = fe
+                self._results["top"] = self._frame_edge_result(subs["top"], fe.top_points, fe.top_model, fe.top_inlier_ratio)
+                self._results["bottom"] = self._frame_edge_result(
+                    subs["bottom"], fe.bottom_points, fe.bottom_model, fe.bottom_inlier_ratio)
+                logger.info(
+                    "[PolyStrategy] %s frame edges: rows %.0f / %.0f at mid-frame, separation %.0f src px, "
+                    "inliers %.2f / %.2f, %.0f %% of %d column blocks paired",
+                    Path(raster_filepath).name,
+                    float(fe.top_model.predict(np.array([[0.5 * (col_off + col_end)]]))[0]),
+                    float(fe.bottom_model.predict(np.array([[0.5 * (col_off + col_end)]]))[0]),
+                    fe.separation_px, fe.top_inlier_ratio, fe.bottom_inlier_ratio,
+                    100 * fe.paired_fraction, fe.n_blocks)
+            else:
+                for side, sub_image in subs.items():
+                    self._results[side] = self._process_side(sub_image, side)
 
         return self
+
+    def _frame_edge_result(self, sub_image: SubImage, points: NDArray[np.floating], model: object,
+                           inlier_ratio: float) -> PolyResult:
+        """PolyResult of one side of the frame-edge fit; ``sub_image`` is the QC strip only."""
+        x_sample = np.linspace(
+            sub_image.window.col_off, sub_image.window.col_off + sub_image.window.width, self.grid_shape[0]
+        )
+        y_pred = np.asarray(model.predict(x_sample.reshape(-1, 1)), dtype=float).ravel()  # type: ignore[attr-defined]
+        return PolyResult(
+            ruptures_local=sub_image.to_local(points).astype(int),
+            ruptures_global=points.astype(int),
+            distortion=np.column_stack([x_sample, y_pred - y_pred.mean()]),
+            inlier_ratio=float(inlier_ratio),
+            model=model,  # type: ignore[arg-type]
+            sub_image=sub_image,
+        )
 
     def _process_side(self, sub_image: SubImage, side: str) -> PolyResult:
         """Sample column-wise ruptures, fit a RANSAC polynomial, and compute the distortion curve.
@@ -298,8 +367,28 @@ class PolyStrategy(RestitutionStrategy):
         # GEOMETRY: the SMOOTH content-edge poly2 -- never the stepped inward
         # envelope -- so the warp introduces no shear at scan-section steps
         # (David 2026-07-22 round 3).
-        top_model, top_crop = self._content_edge_model("top")
-        bot_model, bot_crop = self._content_edge_model("bottom")
+        # POLY_EDGE_CLASS_POLICY: which edge model is the delivered geometry. Default since 2026-11-29:
+        # "frame" = the fitted top_ / bottom_ models on both sides, which under edge_detector="frame"
+        # are the image-frame edges (one feature, two parallel curves, so the datum cannot mix classes).
+        # The older policies choose between the edge oracle and the content walk and are kept to
+        # reproduce earlier products ("rupture" is the older name of the same branch).
+        _policy = os.environ.get("POLY_EDGE_CLASS_POLICY", "frame")
+        if _policy not in ("frame", "promote", "consistent", "native", "oracle", "rupture"):
+            raise ValueError("POLY_EDGE_CLASS_POLICY must be "
+                             "'frame'|'promote'|'consistent'|'native'|'oracle'|'rupture' (got %r)" % _policy)
+        _fitted = _policy in ("frame", "rupture")
+        _fe = getattr(self, "frame_edge_fit_", None)     # absent on a strategy pickled before 2026-11-29
+        if _fitted and _fe is not None:
+            # the frame-edge fit, not top_ / bottom_: a CollimationStrategy that fitted lines and then
+            # failed has replaced those with line-anchored edges
+            top_model, top_crop = _fe.top_model, None
+            bot_model, bot_crop = _fe.bottom_model, None
+        elif _fitted:
+            top_model, top_crop = self._results["top"].model, None
+            bot_model, bot_crop = self._results["bottom"].model, None
+        else:
+            top_model, top_crop = self._content_edge_model("top")
+            bot_model, bot_crop = self._content_edge_model("bottom")
         y_top_src = top_model.predict(x.reshape(-1, 1)).ravel()
         y_bot_src = bot_model.predict(x.reshape(-1, 1)).ravel()
 
@@ -331,11 +420,7 @@ class PolyStrategy(RestitutionStrategy):
         # (they already deliver oracle on both sides). Not the default: this is a per-block ruling until
         # the oracle verdict itself is re-tuned, and a site whose oracle is genuinely unreliable still
         # wants the verdict to bite.
-        _policy = os.environ.get("POLY_EDGE_CLASS_POLICY", "promote")
-        if _policy not in ("promote", "consistent", "native", "oracle", "rupture"):
-            raise ValueError("POLY_EDGE_CLASS_POLICY must be "
-                             "'promote'|'consistent'|'native'|'oracle'|'rupture' (got %r)" % _policy)
-        _rank = {"oracle": 0, "content": 1, "rupture": 2}
+        _rank = {"frame": -1, "oracle": 0, "content": 1, "rupture": 2}
         # Policy "rupture": deliver the RANSAC rupture model on both sides. dshean 2026-09-18,
         # from the restitution sheets: "the green dots and the dashed light blue rupture model are
         # the correct edges of the exposed area of the frame".
@@ -358,22 +443,17 @@ class PolyStrategy(RestitutionStrategy):
         # edge belongs. So a block delivered on this model MUST also set KH9_IMAGE_HEIGHT_PX to
         # that separation, or 154.4 mm of film is squeezed into a 152.4 mm canvas and every camera
         # carries a 1.32 % along-track scale error.
-        if _policy == "rupture":
-            for _side in ("top", "bottom"):
-                _m = self._results[_side].model
-                self._edge_class_[_side] = "rupture"
-                if _side == "top":
-                    top_model, top_crop = _m, None
-                    y_top_src = top_model.predict(x.reshape(-1, 1)).ravel()
-                else:
-                    bot_model, bot_crop = _m, None
-                    y_bot_src = bot_model.predict(x.reshape(-1, 1)).ravel()
-            top, bot = int(np.median(y_top_src)), int(np.median(y_bot_src))
-            logger.warning(
-                "%s: POLY_EDGE_CLASS_POLICY=rupture -- delivering the rupture model on both sides "
-                "(rows %.1f / %.1f, separation %d src px); the canvas height must measure THIS "
-                "feature (KH9_IMAGE_HEIGHT_PX), not the collimation pair",
-                getattr(self, "raster_filepath_", "?"), float(np.median(y_top_src)),
+        # (2026-11-29: the two statements above about KH9_IMAGE_HEIGHT_PX do not describe this code.
+        # The destination rows below are the source rows times the scan scale, so nothing is squeezed:
+        # the frame is centred in the canvas at its own scale, and a canvas of the 21771 px line
+        # separation crops about 90 px of image beyond where the lines sit on each side, which is
+        # what a line-based product delivers too. A taller canvas keeps those rows.)
+        if _fitted:
+            _name = "frame" if _fe is not None else "rupture"
+            self._edge_class_["top"] = self._edge_class_["bottom"] = _name
+            logger.info(
+                "%s: delivering the fitted %s edges on both sides (rows %.1f / %.1f, separation %d src px)",
+                getattr(self, "raster_filepath_", "?"), _name, float(np.median(y_top_src)),
                 float(np.median(y_bot_src)), int(bot - top))
         if _policy == "oracle":
             _need = {_s for _s in ("top", "bottom")
@@ -515,6 +595,8 @@ class PolyStrategy(RestitutionStrategy):
         self._right_dst_ = float(left + detected_width)
         self._crop_top_ = float(crop_top)
         self._crop_bot_ = float(crop_bot)
+        # the models the warp was built from, for QC (the figure must draw what was delivered)
+        self._delivered_models_ = {"top": top_model, "bottom": bot_model}
 
         # x: strength-weighted crop centre from the vertical detector (== left - pad_x when
         # both edges are equally strong); y: detected height centred in the spec height

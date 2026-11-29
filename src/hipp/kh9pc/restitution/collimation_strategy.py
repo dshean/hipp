@@ -127,6 +127,12 @@ class CollimationStrategy(RestitutionStrategy):
     # floor. A wrong lock still fails: it moves the separation (caught here)
     # or the line-pair/pitch ratio (caught by the worker's A6 gate).
     min_inliers_threshold_paired: float = 0.25
+    # 2026-11-29: where a collimation line may sit relative to the image-frame edge on its side,
+    # canvas px inward of the edge. Measured on 225 frames of ten line-bearing blocks: 3 to 151 px
+    # (frame medians). The pair-constrained detection accepts ANY two lines at the right spacing,
+    # and film without edge lines has other lines: the four false pairs found on missions 1202 and
+    # 1205 sit 520 to 1300 px from the edges, one of the two outside the image.
+    frame_inset_range_px: tuple[float, float] = (-100.0, 400.0)
     # Per-side INWARD shift of the detection strip start (px, default 0 = strip
     # anchored at the poly edge as before). Escape hatch for frames where a
     # bright OUTER secondary band inside the strip out-competes the true
@@ -221,6 +227,8 @@ class CollimationStrategy(RestitutionStrategy):
         top-bottom separation could not be reconciled with ``collimation_line_dist``."""
         if not self._separation_ok:
             return True
+        if not getattr(self, "_frame_inset_ok", True):
+            return True
         lo, hi = sorted((self.top_.inlier_ratio, self.bottom_.inlier_ratio))
         if lo >= self.min_inliers_threshold:
             return False
@@ -270,6 +278,8 @@ class CollimationStrategy(RestitutionStrategy):
         producing a wrong rectification.
         """
         self._joint_refit_ok = False
+        self._frame_inset_ok = True
+        self.frame_inset_px_: tuple[float, float] | None = None
         self._pairing_ = {}
         self.line_extent_ = {}
         self.crop_x_source_ = "detector"
@@ -387,6 +397,8 @@ class CollimationStrategy(RestitutionStrategy):
                     self._joint_refit_ok = False
                     logger.error("[CollimationStrategy] separation failed AFTER the joint refit -- fit FAILED")
                 else:
+                    self._check_lines_against_frame(raster_filepath)
+                if self._separation_ok and self._frame_inset_ok:
                     self._refit_edges_from_lines(src, col_off, window_width, window_height)
                     try:
                         ext = self._line_x_extent(src)
@@ -397,6 +409,32 @@ class CollimationStrategy(RestitutionStrategy):
                         self.line_extent_ = {}
 
         return self
+
+    def _check_lines_against_frame(self, raster_filepath: Path) -> None:
+        """Fail the fit when the two lines are not where collimation lines sit relative to the
+        image-frame edges (``frame_inset_range_px``). Cannot judge, and passes, when the poly
+        strategy has no frame-edge fit. The poly edge results are left untouched on failure so a
+        cascade to PolyStrategy delivers the frame edges."""
+        self._frame_inset_ok = True
+        fe = getattr(self.poly_strategy, "frame_edge_fit_", None)
+        if fe is None or self.poly_strategy.is_failed:
+            return
+        from hipp.kh9pc.restitution.base import scan_scale
+        left, right = self.poly_strategy.vertical_detector.edges_
+        x = np.linspace(left, right, 100).reshape(-1, 1)
+        _, sy = scan_scale(self.scan_pitch_um, raster_filepath)
+        line_top = np.asarray(self._results["top"].model.predict(x), dtype=float).ravel()
+        line_bot = np.asarray(self._results["bottom"].model.predict(x), dtype=float).ravel()
+        top_in = float(np.median(line_top - fe.top_model.predict(x))) * float(sy)
+        bot_in = float(np.median(fe.bottom_model.predict(x) - line_bot)) * float(sy)
+        self.frame_inset_px_ = (top_in, bot_in)
+        lo, hi = self.frame_inset_range_px
+        self._frame_inset_ok = bool(lo <= top_in <= hi and lo <= bot_in <= hi)
+        if not self._frame_inset_ok:
+            logger.error(
+                "[CollimationStrategy] %s: the line pair is %+.0f px (top) and %+.0f px (bottom) inside the "
+                "image-frame edges; collimation lines sit %.0f to %.0f px inside -- these are not the "
+                "collimation lines, fit FAILED", Path(raster_filepath).name, top_in, bot_in, lo, hi)
 
     def _joint_parallel_refit(self) -> None:
         """Refit BOTH collimation lines as a PARALLEL PAIR: one shared

@@ -199,12 +199,18 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
         # four frames moved their delivered datum ~1000 rows between runs, every gate green). Draw the
         # DELIVERED model separately and name the class it came from.
         ax.plot(x_global, result.model.predict(x_global.reshape(-1, 1)).ravel(),
-                color="tab:blue", linewidth=1, linestyle=":", label="rupture model (detector)")
+                color="tab:blue", linewidth=1, linestyle=":",
+                label=("frame-edge model (detector)" if getattr(detector, "frame_edge_fit_", None) is not None
+                       else "rupture model (detector)"))
         _cls = getattr(detector, "_edge_class_", {}).get(side)
-        try:
-            _delivered, _ = detector._content_edge_model(side)
-        except Exception:  # noqa: BLE001 - a figure must never take the run down
-            _delivered = None
+        # the model the warp was built from; recomputing _content_edge_model here drew the NATIVE
+        # class under a "DELIVERED" label and overwrote the class record (found 2026-11-29)
+        _delivered = getattr(detector, "_delivered_models_", {}).get(side)
+        if _delivered is None:
+            try:
+                _delivered, _ = detector._content_edge_model(side)
+            except Exception:  # noqa: BLE001 - a figure must never take the run down
+                _delivered = None
         if _delivered is not None:
             ax.plot(x_global, np.asarray(_delivered.predict(x_global.reshape(-1, 1))).ravel(),
                     color="blue", linewidth=1.6, label="DELIVERED geometry (%s)" % (_cls or "?"))

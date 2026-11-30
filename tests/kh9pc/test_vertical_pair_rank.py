@@ -73,3 +73,16 @@ def test_no_pair_inside_the_tolerance_returns_none():
     assert best_edge_pair([0.0, 114500.0], [50.0, 50.0], val, 114000.0, 1500.0, 700.0, 800.0)[1:] == (0, 1)
     # the order matters: a right-eligible step left of the left-eligible one is not a pair
     assert best_edge_pair([114500.0, 0.0], [50.0, 50.0], val, 114000.0, 1500.0, 700.0, 800.0) is None
+
+
+def test_the_derived_side_uses_the_overscan_where_it_is_finally_set():
+    """A frame with one measured edge gets the other from the width. The coarse assignment is overwritten after the
+    refinement, so that later line is the one that has to carry the overscan (the first version of this change edited
+    only the coarse assignment and moved no frame). Pinned on the source: _fit needs a raster to run."""
+    import inspect
+
+    src = inspect.getsource(VerticalDetector._fit)
+    tail = src[src.index("the derived side follows the refined anchor"):]
+    assert "right = left + int(round(expected + self.width_overscan_px))" in tail
+    assert "left = right - int(round(expected + self.width_overscan_px))" in tail
+    assert "left + int(round(expected))" not in src and "right - int(round(expected))" not in src

@@ -560,8 +560,10 @@ class VerticalDetector(FittingClass):
                     # the refinement drifted (a stronger local gradient within +-256 px): keep the coarse pair
                     logger.warning("[VerticalDetector] refinement broke the pair (%d vs %.0f) -- keeping the coarse pair", right - left, expected)
                     left, right = coarse_l, coarse_r
-                if not meas_r: right = left + int(round(expected))        # derived side follows the refined anchor
-                if not meas_l: left = right - int(round(expected))
+                # the derived side follows the refined anchor, at the nominal width PLUS the overscan (this is the line
+                # that sets it: the coarse assignment above is overwritten here)
+                if not meas_r: right = left + int(round(expected + self.width_overscan_px))
+                if not meas_l: left = right - int(round(expected + self.width_overscan_px))
                 # v10.2 crop centre (unclamped -- it may sit outside the raster): the measured sweep's
                 # midpoint for a pair (one width per block => symmetric margins, cx at the sweep
                 # centre on every frame); the measured edge + half a sweep for a single edge

@@ -644,8 +644,13 @@ def plot_restitution_sheet(fitting_class: FittingClass, entity: str | None = Non
                 lines.append(f"delivered crop offset (canvas px): {tuple(int(v) for v in getattr(tr, 'crop_offset', (0, 0)))}")
             except Exception as e:  # noqa: BLE001
                 lines.append(f"delivered crop offset: n/a ({str(e)[:60]})")
-            _wm = warp_mode_of(sel)
-            lines.append(f"datum warp: {_wm} ({'rows and columns move along the datum normal' if _wm == 'rotate' else 'rows only; a tilted frame is sheared'})")
+            if product is not None and Path(product).is_file():
+                _wm = warp_mode_of(sel)
+                lines.append(f"datum warp: {_wm} ({'rows and columns move along the datum normal' if _wm == 'rotate' else 'rows only; a tilted frame is sheared'})")
+            else:
+                # a fit-only sheet (gate, dry run): the strategy carries its class default, not the mode a later
+                # restitution will be run with, so no mode is printed
+                lines.append("datum warp: not applied (fit only, no product written)")
             if poly is not None and getattr(poly, "is_fitted", False) and not poly.is_failed:
                 lines.append(f"poly exposure edges: ok (inliers {poly.top_.inlier_ratio:.2f}/{poly.bottom_.inlier_ratio:.2f})")
             elif poly is not None:

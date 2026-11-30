@@ -97,6 +97,14 @@ class VerticalDetector(FittingClass):
     width_tol_px: int = 1500          # 2026-08-26: sweep variation is ~+-1000 px on BOTH tiers (90-deg +-0.3 %,
     width_sigma: float = 0.002        #   30-deg +-1 %: ops327 A004 +0.67 %, ops196 A004 +0.95 %), so absolute px
     width_sigma_px: int = 700         # Gaussian width prior for ranking pairs: max(fraction, px)
+    # 2026-11-29: the exposed sweep is WIDER than the nominal sector by a roughly constant number of pixels on every
+    # sweep class (30, 60, 90 and 120 degrees): on 186 frames of 13 blocks the measured width minus the nominal is
+    # +638 px median, +200 px at the 10th and +1133 px at the 90th percentile, and positive on all 26 block-and-camera
+    # groups. A prior centred on the nominal therefore pulled the pair toward a weak step INSIDE the image on the wide
+    # films (1203-4 F002: the real edge, z 44, lost to an interior step, z 6.5; 9 frames of 6 blocks seen by eye).
+    # The prior is centred on nominal + width_overscan_px. Replayed on the candidate lists of 241 frames, the choice is
+    # the same for any centre from 640 to 1000 px.
+    width_overscan_px: int = 800
     short_pair_tol: float = 0.08      # v10.3 (2026-08-27): accept a pair down to this fraction SHORT of the sweep when no
     short_pair_min_sep_px: int = 128  # v10.3c: finer candidate window for the short-pair pass (the exposure onset 460 px
     film_gap_px: int = 2500           #   beside a z=228 scanner step was suppressed at 512). v10.3d: an OUTER candidate
@@ -310,28 +318,12 @@ class VerticalDetector(FittingClass):
                         logger.info("[VerticalDetector] cand x=%7d z=%+7.1f | L tex %5.1f dn %5.1f nod %.2f t90b %5.1f | R tex %5.1f dn %5.1f nod %.2f t90b %5.1f | pairL=%d pairR=%d singleL=%d singleR=%d truncL=%d truncR=%d",
                                     v["x"], v["z"], v["L"]["tex"], v["L"]["dn"], v["L"]["nodata"], v["Lb"]["tex90"], v["R"]["tex"], v["R"]["dn"], v["R"]["nodata"], v["Rb"]["tex90"],
                                     v["as_left"], v["as_right"], v["single_left"], v["single_right"], v["trunc_left"], v["trunc_right"])
-                ok_left = np.array([v["as_left"] for v in val]); ok_right = np.array([v["as_right"] for v in val])
                 trunc_left = any(v["trunc_left"] for v in val); trunc_right = any(v["trunc_right"] for v in val)
-                best = None
-                for i, pi in enumerate(peaks):
-                    if not ok_left[i]:
-                        continue
-                    for k, pk in enumerate(peaks):
-                        if not ok_right[k]:
-                            continue
-                        sep = x_peak[k] - x_peak[i]
-                        if sep <= 0 or abs(sep - expected) > tol:
-                            continue
-                        # rank by width agreement first (measured sweeps sit within +-0.3 % of
-                        # expected: Gaussian prior, sigma = width_sigma), strength second --
-                        # cg A010: the scanner boundary at x=314 (z 288, +0.60 %) must lose to
-                        # the true edge at 1459 (+0.26 %); ops323 F001: the film end (-0.71 %) too
-                        sc = (az[pi] + az[pk]) * float(np.exp(-0.5 * ((sep - expected) / sigma) ** 2))
-                        # no sign prior (2026-08-26, ops323 F002): beyond the sweep the film base can
-                        # be brighter than a dark exposure end (F026, F002 right +232), so a
-                        # dark->bright->dark bonus tipped F002 to a next-frame cut at the raster end
-                        if best is None or sc > best[0]:
-                            best = (sc, i, k)
+                # the pair is ranked by best_edge_pair (one rule for this pass and for the texture retry below).
+                # History of the width prior it carries: 1214-1 A010's scanner boundary at x=314 (z 288, +0.60 %) must lose to
+                # the true edge at 1459 (+0.26 %), and ops323 F001's film end (-0.71 %) too. No sign prior (2026-08-26,
+                # ops323 F002): beyond the sweep the film base can be brighter than a dark exposure end.
+                best = best_edge_pair(x_peak, az[peaks], val, expected, tol, sigma, float(self.width_overscan_px))
                 short_pair = False
                 if best is None:
                     # SHORT PAIR (v10.3, dshean 2026-08-27 on the ops196 first-frame panels: A001 3142..~114000
@@ -500,20 +492,7 @@ class VerticalDetector(FittingClass):
                                 peaks = newpeaks
                                 x_peak = (peaks + 1.0) * f
                                 val = self._validate_candidates(peaks, z, f)
-                                ok_left = np.array([v["as_left"] for v in val]); ok_right = np.array([v["as_right"] for v in val])
-                                best = None
-                                for i, pi in enumerate(peaks):
-                                    if not ok_left[i]:
-                                        continue
-                                    for k, pk in enumerate(peaks):
-                                        if not ok_right[k]:
-                                            continue
-                                        sep = x_peak[k] - x_peak[i]
-                                        if sep <= 0 or abs(sep - expected) > tol:
-                                            continue
-                                        sc = (az[pi] + az[pk]) * float(np.exp(-0.5 * ((sep - expected) / sigma) ** 2))
-                                        if best is None or sc > best[0]:
-                                            best = (sc, i, k)
+                                best = best_edge_pair(x_peak, az[peaks], val, expected, tol, sigma, float(self.width_overscan_px))
                                 if best is not None:
                                     _, i, k = best
                                     coarse_l, coarse_r = int(x_peak[i]), int(x_peak[k])
@@ -551,10 +530,10 @@ class VerticalDetector(FittingClass):
                     # sits in the right half with a positive sign -- beyond the sweep the film can
                     # be brighter than a dark exposure end, cf. F026's grey base); the sign is logged
                     if role == "left":
-                        coarse_l, coarse_r = xj, xj + int(round(expected)); src_desc = "left+expected"
+                        coarse_l, coarse_r = xj, xj + int(round(expected + self.width_overscan_px)); src_desc = "left+expected"
                         strength = {"left": float(az[pj]), "right": 0.0}
                     else:
-                        coarse_l, coarse_r = xj - int(round(expected)), xj; src_desc = "right+expected"
+                        coarse_l, coarse_r = xj - int(round(expected + self.width_overscan_px)), xj; src_desc = "right+expected"
                         strength = {"left": 0.0, "right": float(az[pj])}
                     # SHORT_SCAN reporting (2026-08-26, A001: the crop anchors on one edge but the
                     # TRUE opposite exposure edge -- e.g. 384 -- must be reported, never clamped away)
@@ -581,8 +560,10 @@ class VerticalDetector(FittingClass):
                     # the refinement drifted (a stronger local gradient within +-256 px): keep the coarse pair
                     logger.warning("[VerticalDetector] refinement broke the pair (%d vs %.0f) -- keeping the coarse pair", right - left, expected)
                     left, right = coarse_l, coarse_r
-                if not meas_r: right = left + int(round(expected))        # derived side follows the refined anchor
-                if not meas_l: left = right - int(round(expected))
+                # the derived side follows the refined anchor, at the nominal width PLUS the overscan (this is the line
+                # that sets it: the coarse assignment above is overwritten here)
+                if not meas_r: right = left + int(round(expected + self.width_overscan_px))
+                if not meas_l: left = right - int(round(expected + self.width_overscan_px))
                 # v10.2 crop centre (unclamped -- it may sit outside the raster): the measured sweep's
                 # midpoint for a pair (one width per block => symmetric margins, cx at the sweep
                 # centre on every frame); the measured edge + half a sweep for a single edge
@@ -641,6 +622,38 @@ class VerticalDetector(FittingClass):
             int(src.height * (1 - 2 * self.vertical_padding)),
         )
         return SubImage(src, window=window, out_shape=(1, 1, int(window.width * self.downsample_scale)))
+
+
+def best_edge_pair(x, strength, candidates, expected: float, tol: float, sigma: float, overscan: float = 0.0):
+    """Choose the (left, right) pair of exposure-edge candidates of one frame.
+
+    ``x`` and ``strength`` are the candidate columns and their absolute step strengths, ``candidates`` the list
+    returned by ``VerticalDetector._validate_candidates`` (flags ``as_left``, ``as_right``, ``single_left``,
+    ``single_right``). A pair must be ordered, eligible on both sides and within ``tol`` of the ``expected`` width.
+
+    Ranking, in this order:
+      1. the number of the two edges that are STRICT single edges (exposed inside, nothing exposed beyond up to the
+         raster boundary). That is evidence about the film; the width prior is not, and a step inside the image is
+         rarely a strict single edge;
+      2. summed strength times a Gaussian (``sigma``) in separation - (expected + overscan).
+
+    Returns ``(key, i, k)`` with ``i`` / ``k`` the indices of the left / right candidate, or ``None``.
+    """
+    best = None
+    for i, a in enumerate(candidates):
+        if not a["as_left"]:
+            continue
+        for k, b in enumerate(candidates):
+            if not b["as_right"]:
+                continue
+            sep = float(x[k]) - float(x[i])
+            if sep <= 0 or abs(sep - expected) > tol:
+                continue
+            key = (int(bool(a["single_left"])) + int(bool(b["single_right"])),
+                   (float(strength[i]) + float(strength[k])) * float(np.exp(-0.5 * ((sep - expected - overscan) / sigma) ** 2)))
+            if best is None or key > best[0]:
+                best = (key, i, k)
+    return best
 
 
 def find_longest_min_segment(signal: NDArray[np.floating]) -> tuple[int, int]:

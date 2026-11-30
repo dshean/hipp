@@ -59,6 +59,10 @@ class ImageAlignment:
     rot_deg: float = 0.0
     fallback: bool = False
     reason: str = ""
+    # the section was not where the fixed overlap strip assumes (the last section of a frame can overlap
+    # its neighbour by half a section): found by a coarse correlation, then matched and fitted as usual
+    relocated: bool = False
+    coarse_ncc: float = 0.0
     # per-seam ORB matches kept for diagnostics (dshean 2026-08-26: weak overlaps are
     # spotted from the matches, not from seam lines): global coords in each section
     match_points_a: "np.ndarray | None" = None
@@ -160,11 +164,16 @@ def compute_sequential_alignments(
     nfeature_per_block: int = 500,
     ransac_max_trials: int = 1000,
     ransac_residual_threshold: float = 3.0,
+    relocate_below: int = 30,
+    coarse_kwargs: "dict | None" = None,
 ) -> list[ImageAlignment]:
     """Compute sequential alignments between images.
 
-    Detects ORB keypoints between consecutive images, estimates RANSAC Euclidean
-    transforms, and accumulates absolute transformations from the reference image.
+    Detects ORB keypoints between consecutive images, estimates a Euclidean transform per
+    seam (``_fit_seam``: deterministic, with the random-sample fit as a cross-check), and
+    accumulates absolute transformations from the reference image. A seam with fewer than
+    ``relocate_below`` consistent matches in the fixed overlap strip is looked for along the
+    whole neighbouring section (``coarse_section_step``, options in ``coarse_kwargs``).
     """
     # standardize path
     paths: list[Path] = [Path(f) for f in image_paths]
@@ -191,18 +200,27 @@ def compute_sequential_alignments(
             nfeature_per_block,
         )
 
-        model_robust, inliers = ransac(
-            (np.array(points_b, dtype=np.float32), np.array(points_a, dtype=np.float32)),
-            EuclideanTransform,
-            min_samples=3,
-            residual_threshold=ransac_residual_threshold,
-            max_trials=ransac_max_trials,
-        )
+        relative_transform, inliers, n_inliers = _fit_seam(points_a, points_b, ransac_residual_threshold, ransac_max_trials)
+        relocated, coarse_ncc, note = False, 0.0, ""
+        if n_inliers < relocate_below:
+            # nothing consistent in the fixed strip: is the section somewhere else along its neighbour?
+            found = coarse_section_step(paths[i], paths[i + 1], **(coarse_kwargs or {}))
+            if found is not None:
+                tx_c, ty_c, coarse_ncc, second = found
+                pa2, pb2 = _extract_global_matches_from_overlap(
+                    paths[i], paths[i + 1], overlap_width, bloc_height, nfeature_per_block,
+                    a_col_off=int(round(tx_c)), a_row_shift=int(round(ty_c)),
+                )
+                rel2, inl2, n2 = _fit_seam(pa2, pb2, ransac_residual_threshold, ransac_max_trials)
+                logger.warning("seam %s: %d inliers in the fixed strip; coarse correlation %.2f (next %.2f) puts the "
+                               "section at tx %.0f ty %+.0f -> %d inliers there", paths[i + 1].name, n_inliers,
+                               coarse_ncc, second, tx_c, ty_c, n2)
+                if n2 > n_inliers:
+                    points_a, points_b, relative_transform, inliers, n_inliers = pa2, pb2, rel2, inl2, n2
+                    relocated = True
+                    note = f"relocated by coarse correlation {coarse_ncc:.2f} (next best {second:.2f}) to tx {tx_c:.0f} ty {ty_c:+.0f}"
+        logger.info("Inliers: %d/%d", n_inliers, len(points_a))
 
-        n_inliers = int(np.sum(inliers))
-        logger.info("Inliers after RANSAC: %d/%d", n_inliers, len(points_a))
-
-        relative_transform: np.ndarray = model_robust.params
         absolute_transform: np.ndarray = alignments[i].absolute_transform @ relative_transform
 
         rot = float(np.degrees(np.arctan2(relative_transform[1, 0], relative_transform[0, 0])))
@@ -217,10 +235,114 @@ def compute_sequential_alignments(
                 match_points_a=np.asarray(points_a, dtype=np.float32),
                 match_points_b=np.asarray(points_b, dtype=np.float32),
                 match_inliers=np.asarray(inliers, dtype=bool),
+                relocated=relocated, coarse_ncc=float(coarse_ncc), reason=note,
             )
         )
 
     return validate_seams(alignments)
+
+
+def robust_seam_transform(points_a, points_b, residual_threshold: float = 3.0,
+                          cell_px: float = 32.0) -> tuple[np.ndarray, np.ndarray]:
+    """Euclidean transform b -> a from putative matches, WITHOUT random sampling.
+
+    A seam is a small rotation (the population spans +-0.2 deg) and a large shift, so the true matches
+    pile up in one cell of the plane of differences ``a - b`` while false matches scatter. The densest
+    ``cell_px`` cell seeds a pure shift; rigid refits on the matches within 100, 30, 10 px and then
+    ``residual_threshold`` (twice) bring in the rotation. The answer is the same on every run.
+
+    Why it exists: three points drawn at random are all true matches with probability f^3 for a true
+    fraction f, so 1000 draws miss a seam with f = 0.05 nine times in ten, and a seam with f = 0.15
+    was missed once in two merges of the same frame. A missed seam used to become a guessed step.
+
+    Returns (3x3 homogeneous matrix, boolean inlier mask at ``residual_threshold``); the identity and an
+    all-False mask when fewer than 3 matches agree.
+    """
+    a = np.asarray(points_a, dtype=float).reshape(-1, 2)
+    b = np.asarray(points_b, dtype=float).reshape(-1, 2)
+    none = (np.eye(3), np.zeros(len(a), dtype=bool))
+    if len(a) < 3:
+        return none
+    d = a - b
+    cells = np.floor(d / cell_px).astype(np.int64)
+    keys, counts = np.unique(cells, axis=0, return_counts=True)
+    r_mat = np.eye(2)
+    t_vec = (keys[int(np.argmax(counts))] + 0.5) * cell_px
+    for thr in (100.0, 30.0, 10.0, residual_threshold, residual_threshold):
+        res = a - (b @ r_mat.T + t_vec)
+        m = np.hypot(res[:, 0], res[:, 1]) < thr
+        if int(m.sum()) < 3:
+            return none
+        ca, cb = a[m].mean(axis=0), b[m].mean(axis=0)
+        u, _, vt = np.linalg.svd((b[m] - cb).T @ (a[m] - ca))
+        sgn = np.sign(np.linalg.det(vt.T @ u.T))
+        r_mat = vt.T @ np.diag([1.0, sgn]) @ u.T
+        t_vec = ca - r_mat @ cb
+    res = a - (b @ r_mat.T + t_vec)
+    inl = np.hypot(res[:, 0], res[:, 1]) < residual_threshold
+    if int(inl.sum()) < 3:
+        return none
+    out = np.eye(3)
+    out[:2, :2] = r_mat
+    out[:2, 2] = t_vec
+    return out, inl
+
+
+def _fit_seam(points_a, points_b, residual_threshold: float, max_trials: int) -> tuple[np.ndarray, np.ndarray, int]:
+    """The seam transform b -> a: the deterministic estimate, unless the random-sample fit keeps MORE
+    matches. Ties go to the deterministic one, so two merges of the same sections agree."""
+    det_rel, det_inl = robust_seam_transform(points_a, points_b, residual_threshold)
+    n_det = int(det_inl.sum())
+    try:
+        model_robust, ran_inl = ransac(
+            (np.array(points_b, dtype=np.float32), np.array(points_a, dtype=np.float32)),
+            EuclideanTransform,
+            min_samples=3,
+            residual_threshold=residual_threshold,
+            max_trials=max_trials,
+        )
+        n_ran = int(np.sum(ran_inl)) if ran_inl is not None else 0
+    except ValueError:  # fewer than min_samples matches
+        model_robust, ran_inl, n_ran = None, None, 0
+    if model_robust is not None and n_ran > n_det:
+        return np.asarray(model_robust.params, dtype=float), np.asarray(ran_inl, dtype=bool), n_ran
+    return det_rel, det_inl, n_det
+
+
+def coarse_section_step(image_a_path: str | Path, image_b_path: str | Path, strip_px: int = 4000,
+                        strip_off_px: int = 600, decim: int = 16, margin_rows: int = 1500,
+                        min_ncc: float = 0.5, min_ratio: float = 1.5) -> "tuple[float, float, float, float] | None":
+    """Where along section A does the left strip of section B sit?  (tx, ty, ncc, next-best ncc) or None.
+
+    A strip of B (``strip_px`` columns starting ``strip_off_px`` from its left edge, ``margin_rows`` trimmed
+    top and bottom so the strip may sit higher or lower) is correlated against ALL of A at 1/``decim``
+    scale. Used only when the fixed overlap strip yields no consistent matches. Accepted when the peak is
+    at least ``min_ncc`` and ``min_ratio`` times the best value away from the peak; otherwise None, and
+    the seam stays unmeasured.
+    """
+    with rasterio.open(image_a_path) as sa, rasterio.open(image_b_path) as sb:
+        ha, wa = sa.height // decim, sa.width // decim
+        img_a = sa.read(1, out_shape=(ha, wa), resampling=Resampling.average).astype(np.float32)
+        w_strip = min(strip_px, sb.width - strip_off_px)
+        h_strip = sb.height - 2 * margin_rows
+        if w_strip < 8 * decim or h_strip < 8 * decim:
+            return None
+        tpl = sb.read(1, window=Window(strip_off_px, margin_rows, w_strip, h_strip),
+                      out_shape=(h_strip // decim, w_strip // decim), resampling=Resampling.average).astype(np.float32)
+    if tpl.shape[0] > img_a.shape[0] or tpl.shape[1] > img_a.shape[1] or float(tpl.std()) < 1e-3:
+        return None
+    ncc = cv2.matchTemplate(img_a, tpl, cv2.TM_CCOEFF_NORMED)
+    ncc = np.nan_to_num(ncc, nan=-1.0, posinf=-1.0, neginf=-1.0)
+    iy, ix = np.unravel_index(int(np.argmax(ncc)), ncc.shape)
+    peak = float(ncc[iy, ix])
+    rest = ncc.copy()
+    gy, gx = max(4, tpl.shape[0] // 4), max(4, tpl.shape[1] // 4)
+    rest[max(0, iy - gy): iy + gy + 1, max(0, ix - gx): ix + gx + 1] = -1.0
+    second = float(rest.max()) if rest.size else -1.0
+    if peak < min_ncc or peak < min_ratio * max(second, 1e-6):
+        logger.info("coarse section search: peak %.2f, next %.2f -- not accepted", peak, second)
+        return None
+    return float(ix * decim - strip_off_px), float(iy * decim - margin_rows), peak, second
 
 
 def validate_seams(alignments: list[ImageAlignment], min_inliers: int = 30, strong_inliers: int = 500,
@@ -245,8 +367,9 @@ def validate_seams(alignments: list[ImageAlignment], min_inliers: int = 30, stro
     if len(alignments) < 2:
         return alignments
     seams = alignments[1:]
-    strong = [a for a in seams if a.n_inliers >= strong_inliers]
-    good = strong or [a for a in seams if a.n_inliers >= min_inliers and abs(a.rot_deg) <= max_rot_deg]
+    regular = [a for a in seams if not a.relocated]      # a relocated section has its own step by construction
+    strong = [a for a in regular if a.n_inliers >= strong_inliers]
+    good = strong or [a for a in regular if a.n_inliers >= min_inliers and abs(a.rot_deg) <= max_rot_deg]
     if len(good) >= 2:
         tx_med = float(np.median([a.tx for a in good])); ty_med = float(np.median([a.ty for a in good]))
     elif len(good) == 1:
@@ -266,7 +389,7 @@ def validate_seams(alignments: list[ImageAlignment], min_inliers: int = 30, stro
             if a.n_inliers < min_inliers: why.append(f"inliers {a.n_inliers} < {min_inliers}")
             if abs(a.rot_deg) > max_rot_deg: why.append(f"rot {a.rot_deg:.3f} deg")
             if abs(a.ty - ty_med) > max_dty: why.append(f"ty {a.ty:.0f} vs median {ty_med:.0f}")
-            if abs(a.tx - tx_med) > max_dtx: why.append(f"tx {a.tx:.0f} vs median step {tx_med:.0f}")
+            if abs(a.tx - tx_med) > max_dtx and not a.relocated: why.append(f"tx {a.tx:.0f} vs median step {tx_med:.0f}")
         if why:
             tx_use, ty_use, how = tx_med, ty_med, "median step"
             if margin_refine:
@@ -297,6 +420,7 @@ def validate_seams(alignments: list[ImageAlignment], min_inliers: int = 30, stro
             # the record carries the translation USED (provenance + seam figures read tx/ty);
             # the measured seam survives in `reason` (audit r2 2026-08-26)
             a = dataclasses.replace(a, relative_transform=rel, tx=float(tx_use), ty=float(ty_use), rot_deg=0.0, fallback=True,
+                                    relocated=False,
                                     reason="; ".join(why) + f" [{how}; measured tx {a.tx:.0f} ty {a.ty:.0f} rot {a.rot_deg:.3f}]")
         a = dataclasses.replace(a, absolute_transform=out[-1].absolute_transform @ a.relative_transform)
         out.append(a)
@@ -701,11 +825,17 @@ def _extract_global_matches_from_overlap(
     overlap_width: int = 3000,
     bloc_height: int = 1024,
     nfeature_per_block: int = 500,
+    a_col_off: "int | None" = None,
+    a_row_shift: int = 0,
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
     """
     Extract matched keypoints between the overlapping edge of two images, in horizontal blocks.
 
-    Assumes image A is on the left and image B is on the right.
+    Assumes image A is on the left and image B is on the right. By default the last
+    ``overlap_width`` columns of A are compared with the first ``overlap_width`` of B.
+    ``a_col_off`` / ``a_row_shift`` place A's window elsewhere (the column of A where B's left
+    edge falls, and how many rows lower B's content sits in A): a section found by
+    ``coarse_section_step``.
     """
     points_a, points_b = [], []
 
@@ -725,17 +855,21 @@ def _extract_global_matches_from_overlap(
         for i in range(0, height, bloc_height):
             current_block_height = min(bloc_height, height - i)
 
-            window_a = Window(
-                col_off=width_a - overlap_width, row_off=i, width=overlap_width, height=current_block_height
-            )
-            window_b = Window(col_off=0, row_off=i, width=overlap_width, height=current_block_height)
+            col_a = width_a - overlap_width if a_col_off is None else int(a_col_off)
+            col_a = max(0, min(col_a, width_a - 1))
+            w_ab = min(overlap_width, width_a - col_a, src_b.width)
+            row_a = i + int(a_row_shift)
+            if row_a < 0 or row_a + current_block_height > height_a or w_ab < 16:
+                continue
+            window_a = Window(col_off=col_a, row_off=row_a, width=w_ab, height=current_block_height)
+            window_b = Window(col_off=0, row_off=i, width=w_ab, height=current_block_height)
 
             block_a = src_a.read(1, window=window_a)
             block_b = src_b.read(1, window=window_b)
 
             pts_a, pts_b = _match_orb_keypoints(block_a, block_b, nfeatures=nfeature_per_block)
 
-            points_a.extend([(pt[0] + (width_a - overlap_width), pt[1] + i) for pt in pts_a])
+            points_a.extend([(pt[0] + col_a, pt[1] + row_a) for pt in pts_a])
             points_b.extend([(pt[0], pt[1] + i) for pt in pts_b])
 
     return points_a, points_b

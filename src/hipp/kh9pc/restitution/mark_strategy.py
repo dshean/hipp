@@ -1162,6 +1162,12 @@ class MarkStrategy(_MarkPlacementMixin, CollimationStrategy):
     """
 
     mark: MarkOptions = field(default_factory=MarkOptions)
+    #: The mark composition keeps the parent's y mapping and replaces its x mapping, which is only
+    #: valid when the parent warp is a pure scale in x (``_check_base_is_x_separable``, 2 px). The
+    #: "rotate" datum warp moves x by about half the frame height times the datum slope (15 px at
+    #: 1.4 mrad), so under it every tilted frame is refused: keep the column warp ("shear") these
+    #: strategies were built and tested with.
+    warp_mode: str = "shear"
 
     def _mark_line_models(self) -> dict:
         # the collimation lines -- and CollimationStrategy._compute_transformation
@@ -1244,6 +1250,8 @@ class MarkPolyStrategy(_MarkPlacementMixin, PolyStrategy):
     #: the train, and the wider fallback still armed, until a real 1205 run pins it.
     mark: MarkOptions = field(default_factory=lambda: MarkOptions(
         band_dy_px=(680.0, 680.0), band_half_px=400.0, band_fallback_half_px=700.0))
+    #: The column warp, for the reason given on ``MarkStrategy.warp_mode``.
+    warp_mode: str = "shear"
 
     def _mark_line_models(self) -> dict:
         """The DELIVERED y-warp's own anchor: ``PolyStrategy._content_edge_model``.

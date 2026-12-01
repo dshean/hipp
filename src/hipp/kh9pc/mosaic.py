@@ -308,8 +308,12 @@ def _fit_seam(points_a, points_b, residual_threshold: float, max_trials: int) ->
         n_ran = int(np.sum(ran_inl)) if ran_inl is not None else 0
     except ValueError:  # fewer than min_samples matches
         model_robust, ran_inl, n_ran = None, None, 0
-    if model_robust is not None and n_ran > n_det:
-        return np.asarray(model_robust.params, dtype=float), np.asarray(ran_inl, dtype=bool), n_ran
+    # No model is None on older scikit-image; on 0.26 it can be a FailedEstimation object, which is not None
+    # and raises on any attribute access (its error class derives from AttributeError). Either way there is
+    # no random-sample model, and the deterministic estimate is returned.
+    params = getattr(model_robust, "params", None) if model_robust is not None else None
+    if params is not None and n_ran > n_det:
+        return np.asarray(params, dtype=float), np.asarray(ran_inl, dtype=bool), n_ran
     return det_rel, det_inl, n_det
 
 

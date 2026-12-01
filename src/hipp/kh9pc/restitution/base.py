@@ -87,7 +87,9 @@ def datum_control_points(x, top_model, bottom_model, sx: float, top_dst: float, 
     column share a canvas column, so only rows move. On a frame whose datum has slope ``s`` this
     leaves the top of the frame displaced along the scan against the bottom by ``s`` times the
     height (measured on printed marks at both film edges: 31 px at the median and up to 80 px
-    between the first and last image row). Kept to reproduce earlier products.
+    between the first and last image row). Kept for comparison with earlier products: it gives the
+    control points the library built before that date, but on its own it does not reproduce an
+    earlier product (see the edge-class policy and canvas row offset notes in PolyStrategy).
     """
     x = np.asarray(x, dtype=float)
     if mode not in ("rotate", "shear"):
@@ -215,8 +217,9 @@ class RestitutionStrategy(FittingClass):
             got = (tuple(int(v) for v in fresh.crop_offset), tuple(int(v) for v in fresh.output_size))
             if got != cached:
                 raise RuntimeError(
-                    "%s: recomputed transformation %s != pickled %s -- the environment (POLY_EDGE_CLASS_POLICY, "
-                    "KH9_IMAGE_HEIGHT_PX, KH9_SECTOR_WIDTH_PX) is not the one the block was restituted under, or the "
+                    "%s: recomputed transformation %s != pickled %s -- the edge-class policy (argument or "
+                    "POLY_EDGE_CLASS_POLICY) or the environment (KH9_IMAGE_HEIGHT_PX, KH9_SECTOR_WIDTH_PX) is "
+                    "not the one the block was restituted under, or the "
                     "strategy was pickled by a library that centred the canvas differently (before 2026-11-29 the "
                     "row offset was one row lower on line-based frames and truncated on edge-based ones): use the "
                     "library the block was restituted with"

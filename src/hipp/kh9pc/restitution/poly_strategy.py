@@ -107,15 +107,58 @@ class PolyStrategy(RestitutionStrategy):
     # restitution/frame_edge.py (border-to-image transitions paired at the frame height, no DN
     # constant). "rupture" = the first crossing of ``background_threshold`` coming in from outside
     # the film, which is the image edge only where the unexposed border is darker than the threshold
-    # (on 247 frames of 12 blocks it was on the OUTER FILM EDGE on at least one side of 54); kept to
-    # reproduce products made before this date.
+    # (on 247 frames of 12 blocks it was on the OUTER FILM EDGE on at least one side of 54); kept for
+    # comparison with products made before this date. It does not reproduce them on its own: see
+    # ``edge_class_policy`` and ``warp_mode`` above, and the canvas row offset in _compute_transformation.
     edge_detector: str = "frame"
     frame_edge_params: FrameEdgeParams = field(default_factory=FrameEdgeParams)
+    # Options of _compute_transformation. Each is taken from its argument; when the argument is None, from
+    # its environment variable; else the default. The values used are recorded as edge_class_policy_,
+    # allow_mixed_edge_class_ and edge_sep_tol_px_ (_resolve_options).
+    #: which edge model is the delivered geometry (POLY_EDGE_CLASS_POLICY; default "frame")
+    edge_class_policy: str | None = None
+    #: deliver a datum whose two sides are different edge classes (POLY_ALLOW_MIXED_EDGE_CLASS=1; default False)
+    allow_mixed_edge_class: bool | None = None
+    #: warn when the edge separation is farther than this from the spec height, canvas px
+    #: (POLY_EDGE_SEP_TOL_PX; default 1500)
+    edge_sep_tol_px: float | None = None
+
+    _EDGE_CLASS_POLICIES = ("frame", "promote", "consistent", "native", "oracle", "rupture")
 
     def __post_init__(self) -> None:
         super().__init__()
         self._results: dict[str, PolyResult] = {}
         self.__transformation_: Transformation | None = None
+
+    def __setstate__(self, state: dict) -> None:
+        # A strategy pickled before frame_edge_params existed has no such entry, and a field with a
+        # default_factory has no class-level value to fall back on, so a re-fit would fail: give it the
+        # default parameters. warp_mode is deliberately NOT filled in here: base.warp_mode_of reads its
+        # absence as "shear", the warp such a strategy was delivered with.
+        self.__dict__.update(state)
+        if "frame_edge_params" not in self.__dict__:
+            self.frame_edge_params = FrameEdgeParams()
+
+    def _resolve_options(self) -> tuple[str, bool, float]:
+        """``(edge_class_policy, allow_mixed_edge_class, edge_sep_tol_px)`` as used: each from its
+        argument, else from its environment variable, else its default. Recorded on the strategy."""
+        if self.edge_class_policy is not None:
+            policy, name = str(self.edge_class_policy), "edge_class_policy"
+        else:
+            policy, name = os.environ.get("POLY_EDGE_CLASS_POLICY", "frame"), "POLY_EDGE_CLASS_POLICY"
+        if policy not in self._EDGE_CLASS_POLICIES:
+            raise ValueError("%s must be %s (got %r)"
+                             % (name, "|".join("'%s'" % p for p in self._EDGE_CLASS_POLICIES), policy))
+        if self.allow_mixed_edge_class is not None:
+            allow_mixed = bool(self.allow_mixed_edge_class)
+        else:
+            allow_mixed = os.environ.get("POLY_ALLOW_MIXED_EDGE_CLASS", "0") == "1"
+        if self.edge_sep_tol_px is not None:
+            sep_tol = float(self.edge_sep_tol_px)
+        else:
+            sep_tol = float(os.environ.get("POLY_EDGE_SEP_TOL_PX", "1500"))
+        self.edge_class_policy_, self.allow_mixed_edge_class_, self.edge_sep_tol_px_ = policy, allow_mixed, sep_tol
+        return policy, allow_mixed, sep_tol
 
     @property
     def is_failed(self) -> bool:
@@ -374,15 +417,17 @@ class PolyStrategy(RestitutionStrategy):
         # GEOMETRY: the SMOOTH content-edge poly2 -- never the stepped inward
         # envelope -- so the warp introduces no shear at scan-section steps
         # (2026-07-22 round 3).
-        # POLY_EDGE_CLASS_POLICY: which edge model is the delivered geometry. Default since 2026-11-29:
-        # "frame" = the fitted top_ / bottom_ models on both sides, which under edge_detector="frame"
-        # are the image-frame edges (one feature, two parallel curves, so the datum cannot mix classes).
-        # The older policies choose between the edge oracle and the content walk and are kept to
-        # reproduce earlier products ("rupture" is the older name of the same branch).
-        _policy = os.environ.get("POLY_EDGE_CLASS_POLICY", "frame")
-        if _policy not in ("frame", "promote", "consistent", "native", "oracle", "rupture"):
-            raise ValueError("POLY_EDGE_CLASS_POLICY must be "
-                             "'frame'|'promote'|'consistent'|'native'|'oracle'|'rupture' (got %r)" % _policy)
+        # edge_class_policy (POLY_EDGE_CLASS_POLICY): which edge model is the delivered geometry. Default
+        # since 2026-11-29: "frame" = the fitted top_ / bottom_ models on both sides, which under
+        # edge_detector="frame" are the image-frame edges (one feature, two parallel curves, so the datum
+        # cannot mix classes); the default before was "promote". The older policies choose between the edge
+        # oracle and the content walk and are kept for comparison with earlier products. "rupture" is the
+        # same branch as "frame": it delivers the rupture-scan edges only with edge_detector="rupture".
+        # None of these switches reproduces an earlier product exactly. With edge_detector="rupture",
+        # warp_mode="shear" and the earlier policy the warp is the earlier one, but the canvas row offset
+        # is no longer truncated to an integer (a shift of up to one row), and the changes to the
+        # vertical (left / right) edge detector of the same date have no switch.
+        _policy, _allow_mixed, _sep_tol = self._resolve_options()
         _fitted = _policy in ("frame", "rupture")
         _fe = getattr(self, "frame_edge_fit_", None)     # absent on a strategy pickled before 2026-11-29
         if _fitted and _fe is not None:
@@ -532,9 +577,9 @@ class PolyStrategy(RestitutionStrategy):
             else:
                 msg = ("%s: MIXED edge-model classes top=%s bottom=%s -- the two sides measure different "
                        "features, so the delivered datum is shifted by ~half their separation. Set "
-                       "POLY_ALLOW_MIXED_EDGE_CLASS=1 to accept knowingly.")
+                       "allow_mixed_edge_class=True (or POLY_ALLOW_MIXED_EDGE_CLASS=1) to accept knowingly.")
                 args = (getattr(self, "raster_filepath_", "?"), _cls.get("top"), _cls.get("bottom"))
-                if os.environ.get("POLY_ALLOW_MIXED_EDGE_CLASS", "0") != "1":
+                if not _allow_mixed:
                     raise RuntimeError(msg % args)
                 logger.warning(msg % args)
         self._edge_class_mixed_ = len(set(_cls.values())) > 1
@@ -547,7 +592,7 @@ class PolyStrategy(RestitutionStrategy):
                     getattr(self, "raster_filepath_", "?"), _cls.get("top"), _cls.get("bottom"),
                     float(np.median(y_top_src)), float(np.median(y_bot_src)), _policy, _spec_gap)
         self._edge_sep_minus_spec_ = _spec_gap
-        if abs(_spec_gap) > float(os.environ.get("POLY_EDGE_SEP_TOL_PX", "1500")):
+        if abs(_spec_gap) > _sep_tol:
             logger.warning(
                 "%s: detected edge separation is %+.0f px from the %d px spec (classes top=%s bottom=%s) -- "
                 "the canvas will carry ~%.0f px of empty pad at EACH end; treat this frame's vertical datum "

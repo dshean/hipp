@@ -33,6 +33,10 @@ outside it, in the same column block):
    image edges; the outer film edges are 5 to 12 % farther apart. The two edges are
    parallel, so one RANSAC polynomial is fitted to both (the bottom positions shifted
    by the median separation), and the separation is then re-estimated on the inliers.
+   With ``border_return`` on (off by default), a candidate whose inside falls back to its
+   own outside level within the long window (``border_return_mask``) is not offered for
+   pairing: on a frame shorter than nominal, a mark row outside the top edge can otherwise
+   be the pair closest to the frame height.
 """
 
 from dataclasses import dataclass, field
@@ -86,6 +90,11 @@ class FrameEdgeParams:
     max_trials: int = 1000
     #: fewer paired column blocks than this is no fit
     min_pairs: int = 20
+    #: drop, before pairing, a candidate whose inside falls back to its own outside level
+    #: (a mark, label or glint in the border, not the start of the image); off by default
+    border_return: bool = False
+    #: decimated rows inside the long window that must look like the border for the drop
+    border_return_rows: int = 8
 
 
 class ParallelEdgeModel:
@@ -124,6 +133,8 @@ class FrameEdgeFit:
     n_blocks: int
     #: mean number of transitions kept per column block (top, bottom)
     candidates_per_block: tuple[float, float] = field(default=(0.0, 0.0))
+    #: column blocks (top, bottom) where ``border_return`` dropped at least one candidate
+    border_return_blocks: tuple[int, int] = field(default=(0, 0))
 
 
 def margin_block_stats(
@@ -216,6 +227,37 @@ def transition_candidates(
     return pos
 
 
+def border_return_mask(
+    med: NDArray[np.floating], sd: NDArray[np.floating], pos: NDArray[np.floating], params: FrameEdgeParams
+) -> NDArray[np.bool_]:
+    """Candidates of ``transition_candidates`` whose inside falls back to the border.
+
+    ``med``, ``sd`` are (blocks, rows) from the raster edge inward and ``pos`` the (blocks,
+    kmax) candidate rows, all in decimated rows. A candidate is flagged when, within the long
+    window inside it, at least ``border_return_rows`` consecutive rows have a median within
+    ``lev_min / 2`` of the candidate's own outside level and a spread below the texture
+    threshold of its own outside spread: the rows went back to the border, so the candidate
+    was a short feature in it (mark, label, glint) and not the start of the image. Only the
+    block's own numbers enter; nan candidates are never flagged.
+    """
+    m = np.asarray(med, dtype=np.float64)
+    t = np.asarray(sd, dtype=np.float64)
+    g, n_out, n_l, n_run = params.gap_rows, params.out_rows, params.long_rows, params.border_return_rows
+    flag = np.zeros(pos.shape, dtype=bool)
+    for i, k in zip(*np.nonzero(np.isfinite(pos))):
+        r = round(float(pos[i, k]))
+        a0 = max(r - g - n_out, 0)
+        a1 = max(r - g, a0 + 1)
+        lo_m, lo_t = float(m[i, a0:a1].mean()), float(t[i, a0:a1].mean())
+        thr_t = max(params.tex_ratio * lo_t, lo_t + params.tex_min)
+        seg = slice(r + g, r + g + n_l)
+        flat = (np.abs(m[i, seg] - lo_m) < params.lev_min / 2) & (t[i, seg] < thr_t)
+        edges = np.diff(np.concatenate([[0], flat.astype(np.int8), [0]]))
+        runs = np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1)
+        flag[i, k] = runs.size > 0 and int(runs.max()) >= n_run
+    return flag
+
+
 def _half_height(v: NDArray[np.floating], r0: int, r1: int, lo: float, hi: float) -> float | None:
     """Row in [r0, r1) where the 3-row mean of ``v`` first rises through the mean of ``lo`` and
     ``hi`` and stays there (a glint does not), interpolated between rows; None when it never does."""
@@ -249,9 +291,18 @@ def fit_frame_edges(
     p = params or FrameEdgeParams()
     d = p.dec
     nb = med.shape[1]
-    top = d * (transition_candidates(med[0], sd[0], p) + 0.5)  # source rows
-    bot = raster_height - d * (transition_candidates(med[1], sd[1], p) + 0.5)
-    ncand = (float(np.isfinite(top).sum(axis=1).mean()), float(np.isfinite(bot).sum(axis=1).mean()))
+    c_top = transition_candidates(med[0], sd[0], p)
+    c_bot = transition_candidates(med[1], sd[1], p)
+    ncand = (float(np.isfinite(c_top).sum(axis=1).mean()), float(np.isfinite(c_bot).sum(axis=1).mean()))
+    n_drop = (0, 0)
+    if p.border_return:
+        f_top = border_return_mask(med[0], sd[0], c_top, p)
+        f_bot = border_return_mask(med[1], sd[1], c_bot, p)
+        n_drop = (int(f_top.any(axis=1).sum()), int(f_bot.any(axis=1).sum()))
+        c_top = np.where(f_top, np.nan, c_top)
+        c_bot = np.where(f_bot, np.nan, c_bot)
+    top = d * (c_top + 0.5)  # source rows
+    bot = raster_height - d * (c_bot + 0.5)
     sep = (bot[:, None, :] - top[:, :, None]) * sy  # (blocks, k top, k bottom), canvas px
     err = np.abs(sep - p.frame_height_px)
     err[~np.isfinite(err)] = np.inf
@@ -288,6 +339,7 @@ def fit_frame_edges(
         paired_fraction=float(n / nb),
         n_blocks=nb,
         candidates_per_block=ncand,
+        border_return_blocks=n_drop,
     )
 
 

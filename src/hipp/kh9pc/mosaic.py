@@ -72,8 +72,8 @@ class ImageAlignment:
 
 logger = logging.getLogger(__name__)
 
-#: fewest consistent matches from which a seam transform is fitted: below it the seam fit returns the identity
-#: (robust_seam_transform and the random-sample fit both need 3)
+#: fewest consistent matches for a seam fit to be trusted: below it the seam fit returns the identity
+#: (robust_seam_transform needs 3) or the random-sample fit of 2 points
 MIN_SEAM_MATCHES = 3
 
 
@@ -385,14 +385,22 @@ def validate_seams(alignments: list[ImageAlignment], min_inliers: int = 30, stro
     else:
         logger.error("seam validation: no trustworthy seam in this frame (%d seams) -- mosaic left as measured; REVIEW",
                      len(seams))
-        # A seam with too few matches has no fitted transform (the seam fit returns the identity, which pastes
-        # the section on its neighbor). With no median step to put in its place it stays as it is, but it is
-        # reported as a fallback so a caller can see it; seams with enough matches keep their fit.
+        # Every regular seam here has failed the trust test above (too few inliers, or too much rotation), which
+        # is the noise-fit signature in this docstring; a seam with fewer than MIN_SEAM_MATCHES is the identity
+        # or a fit of 2 points. With no median step to put in their place they stay as measured, but each is
+        # reported as a fallback naming the test it failed, so a caller can see it. A relocated seam was
+        # placed by its own coarse search and keeps its state. No transform changes.
         out = [alignments[0]]
         for a in seams:
-            if a.n_inliers < MIN_SEAM_MATCHES:
-                note = (f"too few matches ({a.n_inliers} consistent of {a.n_matches}): no seam fitted and no "
-                        f"trustworthy seam in this frame to take a step from; transform left as measured")
+            if not a.relocated:
+                why = []
+                if a.n_inliers < MIN_SEAM_MATCHES:
+                    why.append(f"too few matches ({a.n_inliers} consistent of {a.n_matches}) "
+                               f"for a seam fit to be trusted")
+                if a.n_inliers < min_inliers: why.append(f"inliers {a.n_inliers} < {min_inliers}")
+                if abs(a.rot_deg) > max_rot_deg: why.append(f"rot {a.rot_deg:.3f} deg > {max_rot_deg:g} deg")
+                why.append("no trustworthy seam in this frame to take a step from; transform left as measured")
+                note = "; ".join(why)
                 logger.error("seam %s: %s -> FALLBACK", a.image_path.name, note)
                 a = dataclasses.replace(a, fallback=True, reason=f"{a.reason}; {note}" if a.reason else note)
             out.append(a)
@@ -406,7 +414,7 @@ def validate_seams(alignments: list[ImageAlignment], min_inliers: int = 30, stro
                             a.image_path.name, a.n_inliers, a.rot_deg, a.tx - tx_med)
         else:
             if a.n_inliers < MIN_SEAM_MATCHES:
-                why.append(f"too few matches ({a.n_inliers} consistent of {a.n_matches}): no seam fitted")
+                why.append(f"too few matches ({a.n_inliers} consistent of {a.n_matches}) for a seam fit to be trusted")
             if a.n_inliers < min_inliers: why.append(f"inliers {a.n_inliers} < {min_inliers}")
             if abs(a.rot_deg) > max_rot_deg: why.append(f"rot {a.rot_deg:.3f} deg")
             if abs(a.ty - ty_med) > max_dty: why.append(f"ty {a.ty:.0f} vs median {ty_med:.0f}")

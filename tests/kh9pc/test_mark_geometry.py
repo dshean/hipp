@@ -248,8 +248,8 @@ def test_the_period_is_fitted_per_frame_not_assumed():
     (0.126, "fleet interior NMAD"),
     (0.389, "fleet interior worst (ops323 A010)"),
     (-0.389, "fleet interior worst, mirrored"),
-    (0.8, "nepal PolyStrategy class"),
-    (1.223, "nepal worst (F057)"),
+    (0.8, "mission 1205 ops251 PolyStrategy class"),
+    (1.223, "mission 1205 ops251 worst (F057)"),
     (6.391, "first frame (ops323 F001)"),
     (-6.959, "first frame (ops323 A001)"),
 ])

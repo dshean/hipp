@@ -740,6 +740,11 @@ class _MarkPlacementMixin:
     mark_marks_: list | None = None
     mark_trains_: list | None = None
     mark_info_: dict | None = None
+    #: largest along-scan displacement of the top of the frame against the bottom that the column datum
+    #: warp delivers, canvas px (datum slope x frame height); set by _note_datum_shear
+    mark_datum_shear_px_: float | None = None
+    #: a datum shear above this many canvas px is logged as a warning
+    _DATUM_SHEAR_WARN_PX = 2.0
     #: None until ``transform`` runs; False when the conservative exposure crop could
     #: not be applied, so ``keep_columns`` in the QC record describes an INTENT the
     #: product on disk does not carry (review LOW, 2026-08-30).
@@ -977,6 +982,28 @@ class _MarkPlacementMixin:
                 f"the {parent} warp is not a pure scale in x (max |x_src - x_dst/sx| = "
                 f"{err.max():.2f} px): the mark composition would corrupt y; refusing")
 
+    def _note_datum_shear(self, top_model, bottom_model, left: float, right: float) -> float:
+        """Record, and warn above 2 px, the shear the column warp delivers on this frame.
+
+        The column warp takes each scan column's two datum points to one canvas column, so where the
+        datum has slope ``s`` the top of the frame is displaced along the scan against the bottom by
+        ``s`` times the datum separation (base.datum_control_points). ``top_model`` / ``bottom_model``
+        are the datum curves the parent warp is built from; the largest displacement between ``left``
+        and ``right`` (source columns) is returned in canvas px.
+        """
+        sx, _ = scan_scale(self.scan_pitch_um, self.raster_filepath_)
+        x = np.linspace(float(left), float(right), 201)
+        top = np.asarray(top_model.predict(x.reshape(-1, 1)), dtype=float).ravel()
+        bot = np.asarray(bottom_model.predict(x.reshape(-1, 1)), dtype=float).ravel()
+        slope = np.gradient(0.5 * (top + bot), x)
+        px = float(np.max(np.abs(slope * (bot - top)))) * float(sx)
+        self.mark_datum_shear_px_ = px
+        if px > self._DATUM_SHEAR_WARN_PX:
+            logger.warning("%s: the column datum warp delivers this frame sheared: the top is displaced along "
+                           "the scan against the bottom by up to %.1f px (datum slope x frame height)",
+                           self.logging_prefix, px)
+        return px
+
     def _compose_transformation(self, base: Transformation) -> Transformation:
         """Replace the parent's x mapping with the mark warp; keep its y exactly."""
         warp = self.mark_warp_
@@ -1159,6 +1186,14 @@ class MarkStrategy(_MarkPlacementMixin, CollimationStrategy):
     Missions >= 1206 (collimation lines present).  Everything the parent does is
     kept -- the line pair search, the pairing gate, the joint parallel refit, the
     edge refit and every QC figure -- and only the delivered x mapping changes.
+
+    This strategy uses the column datum warp (``warp_mode = "shear"``). On a tilted
+    frame it therefore delivers the frame sheared: the top is displaced along the
+    scan against the bottom by the datum slope times the frame height (about 30 px
+    for a 1.4 mrad tilt). CollimationStrategy and PolyStrategy with their default
+    warp ("rotate") do not shear the frame. The shear is computed on every
+    transformation, logged as a warning above 2 px and kept as
+    ``mark_datum_shear_px_``.
     """
 
     mark: MarkOptions = field(default_factory=MarkOptions)
@@ -1211,7 +1246,10 @@ class MarkStrategy(_MarkPlacementMixin, CollimationStrategy):
             raise LadderError(f"no mark ladder for {self.raster_filepath_.name}: "
                               f"{self.mark_error_}")
         self._note_output_width()
-        return self._compose_transformation(super()._compute_transformation())
+        base = super()._compute_transformation()
+        # the TPS of CollimationStrategy is built from exactly these line models
+        self._note_datum_shear(self.top_.model, self.bottom_.model, *self.poly_strategy.vertical_detector.edges_)
+        return self._compose_transformation(base)
 
 
 @dataclass
@@ -1241,6 +1279,14 @@ class MarkPolyStrategy(_MarkPlacementMixin, PolyStrategy):
     1205 run -- dshean's "~500 px top / ~900 px bottom inward of the film edge"
     reading was against the OUTER film-frame boundary and does not transfer
     unconverted.
+
+    This strategy uses the column datum warp (``warp_mode = "shear"``). On a tilted
+    frame it therefore delivers the frame sheared: the top is displaced along the
+    scan against the bottom by the datum slope times the frame height (about 30 px
+    for a 1.4 mrad tilt). CollimationStrategy and PolyStrategy with their default
+    warp ("rotate") do not shear the frame. The shear is computed on every
+    transformation, logged as a warning above 2 px and kept as
+    ``mark_datum_shear_px_``.
     """
 
     #: UNCALIBRATED, and now measured from a DIFFERENT line than dshean's 2026-08-30
@@ -1314,7 +1360,11 @@ class MarkPolyStrategy(_MarkPlacementMixin, PolyStrategy):
             raise LadderError(f"no mark ladder for {self.raster_filepath_.name}: "
                               f"{self.mark_error_}")
         self._note_output_width()
-        return self._compose_transformation(super()._compute_transformation())
+        base = super()._compute_transformation()
+        # PolyStrategy._compute_transformation records the models its TPS was built from
+        dm = self._delivered_models_
+        self._note_datum_shear(dm["top"], dm["bottom"], *self.vertical_detector.edges_)
+        return self._compose_transformation(base)
 
 
 def plot_mark_ladder(strategy, strip_cols: int = 2600):

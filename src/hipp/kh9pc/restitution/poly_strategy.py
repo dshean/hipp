@@ -138,6 +138,16 @@ class PolyStrategy(RestitutionStrategy):
         self.__dict__.update(state)
         if "frame_edge_params" not in self.__dict__:
             self.frame_edge_params = FrameEdgeParams()
+        # A strategy pickled before edge_detector existed (2026-11-29) was fitted with the rupture-scan edges;
+        # without this a re-fit would silently switch it to the frame-edge detector (the class default).
+        if "edge_detector" not in self.__dict__:
+            self.edge_detector = "rupture"
+        # A strategy pickled before _edge_class_ existed (2026-09-18) has no record of its edge classes
+        # (the library then chose each side independently and recorded nothing), so none is invented here.
+        # An empty record is safe: every path of _compute_transformation writes the class of both sides
+        # (the fitted-edge branch directly, the others through _content_edge_model) before reading it.
+        if "_edge_class_" not in self.__dict__:
+            self._edge_class_ = {}
 
     def _resolve_options(self) -> tuple[str, bool, float]:
         """``(edge_class_policy, allow_mixed_edge_class, edge_sep_tol_px)`` as used: each from its

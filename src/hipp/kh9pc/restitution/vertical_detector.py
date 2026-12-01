@@ -257,7 +257,7 @@ class VerticalDetector(FittingClass):
         direction: edge-in locked the nodata / scanner boundary (F013 left=302),
         middle-out assumed unexposed film is dark -- ops323 F026's unexposed base is
         DN ~55 under a DN ~75 exposure (over-ran both edges by 3.3 k px) and dark
-        ocean reads as unexposed (iceland A025). A sweep boundary is a step that
+        ocean reads as unexposed (ops533 A025). A sweep boundary is a step that
         every row shares; the pair constraint (expected width x 7/pitch, width_tol)
         rejects scanner furniture, the USGS logo and content edges. A truncated
         scan (block-end frames: ops323 A001/F001) has one edge only: the strongest

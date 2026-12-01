@@ -56,7 +56,7 @@ class PolyResult:
         Optional conservative INWARD-envelope model (``_InwardEnvelopeModel``)
         for the valid-pixel CROP/mask only -- it steps inward at scan-section
         black-frame boundaries so no black frame enters the crop, and is NEVER
-        used for geometry (David 2026-07-22 round 3). ``None`` when there is no
+        used for geometry (2026-07-22 round 3). ``None`` when there is no
         separate conservative crop (e.g. the strip-placement edge).
     """
 
@@ -154,9 +154,9 @@ class PolyStrategy(RestitutionStrategy):
 
     def _fit(self, raster_filepath: Path) -> Self:
         """Detect and fit polynomial models for the top and bottom edges."""
-        # Reuse a detector that is already fitted on THIS raster (2026-08-28): the kh9pc_stereo gate
+        # Reuse a detector that is already fitted on THIS raster (2026-08-28): a private pipeline's gate
         # and worker pre-fit the detector and overwrite ruled edge positions (EDGE_OVERRIDES);
-        # the unconditional fit() here silently discarded that (nepal ops251 A055).
+        # the unconditional fit() here silently discarded that (mission 1205 ops251 A055).
         if not self.vertical_detector.is_fitted or Path(raster_filepath) != Path(self.vertical_detector.raster_filepath_):
             self.vertical_detector.scan_pitch_um = self.scan_pitch_um   # sweep width in this scan's px
             self.vertical_detector.fit(raster_filepath)
@@ -292,7 +292,7 @@ class PolyStrategy(RestitutionStrategy):
 
     def _content_edge_model(self, side: str, skip_oracle: bool = False) -> tuple[object, object | None]:
         """``(smooth_model, crop_model)`` for the DELIVERED no-collimation-line
-        output (David r1-3). The SMOOTH poly2 fit to the content-end inliers is
+        output (review rounds 1-3). The SMOOTH poly2 fit to the content-end inliers is
         the ONLY edge that feeds the warp -- geometry must not step (a step in
         the edge is a step in local vertical scale = shear). The INWARD-ENVELOPE
         ``crop_model`` bounds the conservative valid-pixel rectangle and never
@@ -302,7 +302,7 @@ class PolyStrategy(RestitutionStrategy):
         margin. Returns ``(round-1 strip-placement model, None)`` when too few
         columns yield a content edge."""
         # Edge-oracle primary (dshean 2026-08-23, review-accepted on
-        # casa_block): clean-slate per-strip middle-out detector replaces
+        # a private pipeline's test block): clean-slate per-strip middle-out detector replaces
         # the DN-threshold content walk that locked onto outer margin
         # structure on 2026-vintage scans (restitution review C1). The
         # legacy path below remains the fallback when the oracle's own
@@ -333,7 +333,7 @@ class PolyStrategy(RestitutionStrategy):
             # 2026-09-18: the RUPTURE model is a DIFFERENT physical feature from the oracle/content
             # frame edge (it sits ~1e3 px further out, in the film border). The delivered datum is
             # (crop_top+crop_bot)/2, so taking this on ONE side only moves the whole canvas by half
-            # the class separation -- measured on nepal ops251 as ~1000 rows between two runs that
+            # the class separation -- measured on mission 1205 ops251 as ~1000 rows between two runs that
             # differed only in the source mosaic margins (A056 -1038, A057 -981, F053 +998, F054 +917),
             # with nothing in any log to attribute it. Record the class so it is attributable, and let
             # the caller refuse a MIXED pair.
@@ -360,8 +360,8 @@ class PolyStrategy(RestitutionStrategy):
         detected_width = self.vertical_detector.detected_width_
         # Canonical output size ALWAYS (targeted port of origin/main
         # ed2c30e): the detected-size fallback produced non-canonical
-        # rasters (17.4-18k heights on 2026-vintage casa frames, job
-        # 25016563) that break every downstream fixed-dims assumption.
+        # rasters (17.4-18k heights on 2026-vintage frames of a private
+        # pipeline's test block) that break every downstream fixed-dims assumption.
         from hipp.kh9pc.kh9_image_spec import KH9ImageSpec
         _spec_w, _spec_h = KH9ImageSpec.from_raster_filepath(self.raster_filepath_).expected_size
         output_width = self.output_width or _spec_w
@@ -373,7 +373,7 @@ class PolyStrategy(RestitutionStrategy):
 
         # GEOMETRY: the SMOOTH content-edge poly2 -- never the stepped inward
         # envelope -- so the warp introduces no shear at scan-section steps
-        # (David 2026-07-22 round 3).
+        # (2026-07-22 round 3).
         # POLY_EDGE_CLASS_POLICY: which edge model is the delivered geometry. Default since 2026-11-29:
         # "frame" = the fitted top_ / bottom_ models on both sides, which under edge_detector="frame"
         # are the image-frame edges (one feature, two parallel curves, so the datum cannot mix classes).
@@ -403,8 +403,8 @@ class PolyStrategy(RestitutionStrategy):
 
         # ---- EDGE-MODEL CLASS CONSISTENCY (2026-09-18) ----
         # The delivered vertical datum is (crop_top+crop_bot)/2, so the two sides MUST measure the same
-        # feature. MEASURED on nepal ops251 (14 frames x 2 mosaic generations, analysis/nepal_canvas_
-        # 2026-09-17/edge_class_{cut,nocut}.txt): the "rupture" fallback never fires, but the oracle and
+        # feature. MEASURED on mission 1205 ops251 (14 frames x 2 mosaic generations, 2026-09-17,
+        # on a private pipeline's test block): the "rupture" fallback never fires, but the oracle and
         # the content walk disagree by 1500-2000 rows -- the oracle finds the FRAME edge, the content walk
         # the end of CONTENT inside it. Five of 14 frames drew one side from each, and every one of those
         # five delivered an empty band at exactly one end; the only banded frame with a matched pair is
@@ -414,8 +414,8 @@ class PolyStrategy(RestitutionStrategy):
         # use the same class (oracle > content > rupture); a symmetric error then cancels in the midpoint.
         # "native" keeps the old per-side choice and REFUSES a mixed pair unless it is accepted knowingly.
         # Policy "oracle": use the edge oracle on BOTH sides whenever a fit exists, even where its own
-        # verdict did not pass -- the content walk is never the delivered geometry. MEASURED on nepal
-        # ops251, 2026-09-18 (analysis/nepal_canvas_2026-09-17/edge_model_audit.txt, all 14 frames, each
+        # verdict did not pass -- the content walk is never the delivered geometry. MEASURED on mission
+        # 1205 ops251, 2026-09-18 (all 14 frames, each
         # side, against an edge measured from the raster alone -- per-row median DN, half-way crossing
         # between the film-margin plateau and the interior): the CONTENT walk lands 1200-2900 rows INSIDE
         # the true edge on every frame (top mid-frame 3143-3774 against measured edges of 1002-2056),
@@ -434,7 +434,7 @@ class PolyStrategy(RestitutionStrategy):
         #
         # The test he set is consistency, not agreement with a nominal -- the exposed frame must map
         # to a CONSTANT rectangle. MEASURED on ops251, all 14 frames, separation in canvas px
-        # (analysis/nepal_canvas_2026-09-17/rupture_width_profile.txt):
+        # (2026-09-17):
         #
         #                 across frames              within a frame
         #   rupture   median 22059, spread 148 px    median spread  96 px, worst  181, tilt <= +-161
@@ -497,7 +497,7 @@ class PolyStrategy(RestitutionStrategy):
         _cls = dict(self._edge_class_)
         if len(set(_cls.values())) > 1:
             if _policy in ("consistent", "promote"):
-                # MEASURED nepal ops251 (analysis/nepal_canvas_2026-09-17/edge_policy_ab.txt): the ORACLE
+                # MEASURED on mission 1205 ops251 (2026-09-17): the ORACLE
                 # frame-edge separation reproduces the canonical canvas height (detected_height 21138-22055
                 # vs spec 21771, pad_y 14-314 px), while the content walk sits ~1800 px inside it and leaves
                 # pad_y 1840-2966 -- i.e. demoting to "content" makes the empty band WIDER, not narrower.
@@ -540,7 +540,7 @@ class PolyStrategy(RestitutionStrategy):
         self._edge_class_mixed_ = len(set(_cls.values())) > 1
         # PHYSICAL CHECK: the canonical canvas height is the collimation-line separation (152.4 mm at
         # 7 um = 21771 px). MEASURED: an oracle/oracle pair reproduces it to within ~630 px on 13 of 14
-        # nepal ops251 frames, so a detected height far from spec means an edge is on the wrong feature.
+        # mission 1205 ops251 frames, so a detected height far from spec means an edge is on the wrong feature.
         _spec_gap = float(np.median(y_bot_src) - np.median(y_top_src)) * float(sy) - float(_spec_h)
         logger.info("%s edge-model classes: top=%s bottom=%s (rows %.1f / %.1f, policy=%s, "
                     "edge separation - spec = %+.0f canvas px)",
@@ -563,7 +563,7 @@ class PolyStrategy(RestitutionStrategy):
         # inverse source destination (important)
         deformation = tps_from_estimate(dst, src)
 
-        # ---- CONSERVATIVE CROP RECTANGLE (David r3) ----
+        # ---- CONSERVATIVE CROP RECTANGLE (round 3) ----
         # The output is a plain rectangle (remap_tif_blockwise has no per-pixel
         # mask), so the valid region is the CLOSEST conservative rectangle: inset
         # from the smooth edge to the innermost content edge (``crop_model``) so

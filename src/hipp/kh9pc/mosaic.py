@@ -500,7 +500,7 @@ def write_mosaic(
             ovl_prev = (widths[i - 1] - alignments[i].tx) if i > 0 else None
             ovl_next = (widths[i] - alignments[i + 1].tx) if i + 1 < len(alignments) else None
             if bbox is not None:
-                # 2026-09-19 (nepal A055): saturated snow reaching a section's seam edges passed the bright-bed vintage
+                # 2026-09-19 (ops251 A055): saturated snow reaching a section's seam edges passed the bright-bed vintage
                 # test and the column-median content test then cropped 35 k px of real content out of the frame.
                 # A seam-side crop deeper than the neighbour overlap is a content loss on ANY vintage: clamp it to the
                 # same cap the border cuts use, and say what was cut.

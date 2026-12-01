@@ -156,7 +156,7 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
     (blue, the geometry that feeds the warp) and, when present, the conservative
     inward-envelope line (dashed orange). The two are drawn separately so
     geometry (must be smooth -- a step is shear) and conservatism (steps inward
-    to exclude black frame) can be reviewed apart (David 2026-07-22 round 3).
+    to exclude black frame) can be reviewed apart (2026-07-22 round 3).
     ``crop_is_delivered``: True when the envelope actually cuts the product
     (pure Poly/Mixed fallback); False under CollimationStrategy, where the
     delivered crop is the fixed line-offset (2026-07-22 ruling) and the
@@ -181,7 +181,7 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
 
     for ax, side, result in zip(axes, ["top", "bottom"], [detector.top_, detector.bottom_]):
         # GLOBAL full-res raster coordinates on both axes (diagnostic default:
-        # window placement/size must be readable at a glance, David 2026-07-21)
+        # window placement/size must be readable at a glance, 2026-07-21)
         w = result.sub_image.window
         extent = [w.col_off, w.col_off + w.width, w.row_off + w.height, w.row_off]
         ax.imshow(result.sub_image.band, cmap="gray", aspect="auto", extent=extent)
@@ -195,7 +195,7 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
         x_global = result.ruptures_global[order, 0].astype(float)
         # 2026-09-18: `result.model` is the detector's RUPTURE model. It is the delivered geometry ONLY
         # when _content_edge_model() fell back to it; normally the warp uses the edge-oracle or the
-        # content-walk model instead. Labelling it "model (geometry)" hid exactly that (nepal ops251:
+        # content-walk model instead. Labelling it "model (geometry)" hid exactly that (mission 1205 ops251:
         # four frames moved their delivered datum ~1000 rows between runs, every gate green). Draw the
         # DELIVERED model separately and name the class it came from.
         ax.plot(x_global, result.model.predict(x_global.reshape(-1, 1)).ravel(),
@@ -223,7 +223,7 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
             # shallowest for the bottom). Under the pure Poly/Mixed fallback
             # this is the actual row the product is cut at; under
             # CollimationStrategy the delivered crop is the fixed line-offset
-            # (David 2026-07-22) and this row is QC/sentinel only.
+            # (2026-07-22) and this row is QC/sentinel only.
             crop_row = float(cm.max()) if side == "top" else float(cm.min())
             lbl = (f"delivered crop = row {int(crop_row)}" if crop_is_delivered
                    else f"innermost content row {int(crop_row)} (QC)")
@@ -238,7 +238,7 @@ def plot_poly_edges(detector: PolyStrategy, crop_is_delivered: bool = True) -> F
 
 
 # Fixed axes so distortion figures compare ACROSS frames (dshean
-# 2026-08-23); measured over the casa_block: curves span +-600 px
+# 2026-08-23); measured over a private pipeline's test block: curves span +-600 px
 # frame-to-frame, top-bottom difference stays within ~105 px.
 _DISTORTION_YLIM_PX = 700.0
 _DISTORTION_DIFF_YLIM_PX = 150.0
@@ -336,7 +336,7 @@ def _poly_context_panel(ax, poly: PolyStrategy, src, side: str, crop_rows: tuple
     """One margin of a PolyStrategy frame, the CollimationStrategy panel's counterpart.
 
     Added 2026-09-18 (dshean: "I need to see both top and bottom on
-    D3C1205-200251A055_restitution_sheet.png indicated to advise further"). Every nepal frame
+    D3C1205-200251A055_restitution_sheet.png indicated to advise further"). Every mission 1205 ops251 frame
     is PolyStrategy, and until now the sheet drew top/bottom margins only for
     CollimationStrategy -- a PolyStrategy sheet had a blank "no collimation-line fit" box
     where this evidence belongs, so the ~1000-row A055 datum error was invisible on the one
@@ -525,7 +525,7 @@ def plot_restitution_sheet(fitting_class: FittingClass, entity: str | None = Non
                     axm.set_ylabel("")
             elif poly is not None and getattr(poly, "is_fitted", False):
                 # PolyStrategy top/bottom margins (2026-09-18). This grid slot used to be a blank
-                # "no collimation-line fit" box, so a PolyStrategy sheet -- every nepal frame --
+                # "no collimation-line fit" box, so a PolyStrategy sheet -- every ops251 frame --
                 # carried NO top/bottom edge evidence and a ~1000-row datum error (ops251 A055)
                 # was invisible on the page that gets reviewed.
                 _crop_rows = (None, None)
@@ -813,7 +813,7 @@ def plot_fiducial_detected_profiles(detector: FiducialStrategy, window_height_fr
         # Display windows ANCHORED on the content-edge model so the rail,
         # the fiducial marks, the collimation line, and the start of image
         # content are all visible for every column despite frame tilt
-        # (David 2026-08-22/23: fixed-fraction windows cut all of these
+        # (2026-08-22/23: fixed-fraction windows cut all of these
         # off). Rail side gets the larger pad; falls back to the legacy
         # fixed fraction if a model is unusable.
         PAD_RAIL, PAD_CONTENT = 4500, 2500
@@ -1097,7 +1097,7 @@ def get_figures(
     ``poly_crop_is_delivered`` is threaded to ``plot_poly_edges`` so the red
     crop row is labeled honestly: it is the delivered cut only for the pure
     Poly/Mixed fallback, not under CollimationStrategy (fixed line-offset crop,
-    David 2026-07-22)."""
+    2026-07-22)."""
     if isinstance(fitting_class, VerticalDetector):
         yield "vertical_edges", plot_vertical_edges(fitting_class)
         yield "vertical_ruptures", plot_vertical_ruptures(fitting_class)

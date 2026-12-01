@@ -1,20 +1,20 @@
 """Regression tests for the line-anchored exposure-edge refit
 (``CollimationStrategy._refit_edges_from_lines``).
 
-Reproduces the WA 1982 F004 failure mode: a bright textured block (the burned-in
+Reproduces the mission 1217 (1982) F004 failure mode: a bright textured block (the burned-in
 USGS logo) sits ~700-1000 px BEYOND the true exposure edge in the leftmost
 columns. Being high-variance anti-aliased text, it keeps the per-column rolling
 variance HIGH past the true edge, so the texture detector reports the edge at the
 block's far rim (~1000 px outward of the collimation line, verified on the real
 frame at ~1168 px). At the LEFT END of the fitted span those points had full
 leverage and randomly (RANSAC is unseeded) bent the free polynomial edge down by
-~1000 px. David 2026-07-22: anchor the edge to the collimation line + a
+~1000 px. Requirement (2026-07-22): anchor the edge to the collimation line + a
 conservative fixed OUTWARD offset and let the texture refit only REFINE within a
 tight band [edge_band_inner, edge_band_outer]; reject anything farther out, and
 if too few columns survive, the derived line+offset edge stands on its own
 (erring inward). These tests assert the block can never enter the fit.
 
-Round 2 (David 2026-07-22): the primary per-column detector is simple and
+Round 2 (2026-07-22): the primary per-column detector is simple and
 DN-based (``_featureless_edge`` -- last content row before a sustained near-black
 or flat run), which accepts nearly every content column instead of refusing the
 low-contrast-but-obvious ones the round-1 variance gate rejected; and the
@@ -182,7 +182,7 @@ def test_starved_refit_falls_back_to_derived_edge(tmp_path: Path) -> None:
 
 def _write_black_margin_raster(path: Path) -> None:
     """Bottom edge = textured content ending in a near-black frame (DN 5), the
-    merged-scan case David points at. No logo; a plain content->black transition
+    merged-scan case this guards. No logo; a plain content->black transition
     the DN detector must accept in essentially every column."""
     rng = np.random.default_rng(3)
     img = np.full((H, W), 5, np.uint8)                         # near-black frame
@@ -237,7 +237,7 @@ def _write_stepped_raster(path: Path, black_left: int, black_right: int) -> None
 
 
 def test_stepped_sections_geometry_smooth_crop_conservative(tmp_path: Path) -> None:
-    """Two sections whose black frame starts at different rows (David 2026-07-22
+    """Two sections whose black frame starts at different rows (2026-07-22
     round 3): the GEOMETRY model must stay SMOOTH through the step (a step in the
     edge is shear in the warp), while the separate CONSERVATIVE crop line steps
     inward and never crosses below the shallower section's black start."""
@@ -282,7 +282,7 @@ def test_stepped_sections_geometry_smooth_crop_conservative(tmp_path: Path) -> N
 
 
 def test_delivered_crop_is_fixed_line_offset(tmp_path: Path, caplog) -> None:
-    """David 2026-07-22 (~23:20) ruling: the DELIVERED crop is the collimation
+    """2026-07-22 ruling: the DELIVERED crop is the collimation
     line shifted a fixed conservative distance OUTWARD -- parallel to the line
     by construction -- with no per-column edge/envelope model in the crop path.
     Output height is therefore uniform across frames. When a section's content

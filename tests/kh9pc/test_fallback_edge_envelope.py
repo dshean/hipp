@@ -1,5 +1,5 @@
 """The conservative inward-envelope edge is an invariant across ALL strategies,
-not only ``CollimationStrategy`` (David 2026-07-22: "some images may not have the
+not only ``CollimationStrategy`` (requirement, 2026-07-22: "some images may not have the
 collimation lines, so need fallback ... I'd rather crop some valid pixels than
 include black rectangle in the output").
 
@@ -57,7 +57,7 @@ def _top_window(path: Path, content_left: int, content_right: int) -> None:
 
 
 def test_poly_bottom_fallback_geometry_smooth_crop_conservative(tmp_path: Path) -> None:
-    """No-line PolyStrategy bottom (David r3): geometry model smooth through the
+    """No-line PolyStrategy bottom (round 3): geometry model smooth through the
     section step; the separate crop bound never admits the shallow black."""
     black_left, black_right = 1400, 1300               # right section's frame is shallower
     src = tmp_path / "b.tif"

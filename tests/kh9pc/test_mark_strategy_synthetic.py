@@ -284,7 +284,7 @@ def test_a_wide_band_rejects_the_dense_decoy_by_class(disk_frame):
 @pytest.mark.parametrize("alpha_off", [0.389, -0.389, 1.223, 6.391])
 def test_off_centre_exposure_is_placed_at_its_measured_phase(disk_frame, alpha_off):
     """From pixels, at the fleet's measured cx scales: interior worst 0.389 deg,
-    nepal PolyStrategy class 1.223 deg, first frame 6.391 deg."""
+    mission 1205 PolyStrategy class 1.223 deg, first frame 6.391 deg."""
     p, kk, alpha, xs = disk_frame
     spec = KH9ImageSpec.from_raster_filepath(p)
     trains, _, _, _ = detect_angle_ladder(p, anchors(), spec, options())

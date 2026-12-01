@@ -117,7 +117,7 @@ class FlatStrategy(RestitutionStrategy):
 
         A flat crop delivers ONE horizontal row per edge, so with scan-section
         black-frame steps the only way to never admit frame is to place the row
-        at the INNERMOST content edge across columns (David 2026-07-22: rather
+        at the INNERMOST content edge across columns (2026-07-22: rather
         crop valid pixels than include a black rectangle). Each column is scanned
         from the content (inner) side outward (``detect_content_edges``, the same
         content-end test the line strategies use); outliers -- e.g. a single

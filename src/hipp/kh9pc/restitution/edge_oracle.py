@@ -1,7 +1,7 @@
 """
 Copyright (c) 2026 HIPP developers
 Description: Clean-slate format-edge oracle for KH-9 PC merged mosaics
-    (dshean 2026-08-23 design, review-accepted on casa_block):
+    (dshean 2026-08-23 design, review-accepted on a private pipeline's test block):
 
     Per narrow column strip (tilt within a strip is negligible), the
     CONTENT DN distribution is characterized from the central band; the
@@ -18,7 +18,7 @@ Description: Clean-slate format-edge oracle for KH-9 PC merged mosaics
     This replaces DN-threshold edge walks (black_dn) that inverted on the
     2026-vintage rescans and locked onto outer margin structure.
 """
-# FIX-SIBLING: qa/restit_edge_harness.py (kh9pc_stereo repo) carries a
+# FIX-SIBLING: a private pipeline's edge harness carries a
 # copy of this detection core for standalone evidence figures — apply
 # detector fixes to BOTH until the harness imports from here.
 
@@ -56,7 +56,7 @@ class EdgeFit:
     @property
     def passed(self) -> bool:
         # Calibrated 2026-08-23 against dshean's full-block visual review of
-        # all 48 casa_block sides (min approved valid=53%, support=80%): the
+        # all 48 sides of that block (min approved valid=53%, support=80%): the
         # line-anchored detector demotes inside-line picks, so valid_frac
         # runs lower by design while support_frac carries fit quality.
         # WARN-grade fits must not silently feed the warp (audit H-3).
@@ -265,7 +265,7 @@ def fit_format_edges(raster_filepath: str | Path) -> dict[str, EdgeFit]:
                                deg=_coverage_deg(xc, yv, extent_px))
         if c is None:
             continue
-        # LINE-ANCHORED EDGE (David 2026-08-23, fix-sibling of the harness
+        # LINE-ANCHORED EDGE (2026-08-23, fix-sibling of the harness
         # change): where the line fit is solid, edge curve = line fit +
         # robust median per-strip offset; outlier edge picks cannot bend it
         yl = np.array(lines_y[side], float)

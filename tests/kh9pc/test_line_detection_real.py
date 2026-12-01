@@ -44,7 +44,7 @@ def test_line_separation_on_real_film(tmp_path: Path) -> None:
     """Run the collimation line detector on the two REAL line strips and check
     the top/bottom separation matches the physical constant within the
     strategy's tolerance -- the invariant a regression in line detection or its
-    inputs breaks (job 24882612: separation collapsed to ~14500-15900)."""
+    inputs breaks (seen once: separation collapsed to ~14500-15900)."""
     f = np.load(FIXTURE)
     strat = CollimationStrategy()
     g = {}

@@ -60,7 +60,7 @@ def _paste(img, tmpl, cx, cy):
 def synthetic(tmp_path_factory):
     rng = np.random.default_rng(7)
     # uint8 noise built row-chunk-wise: a float64 (H, W) temporary is ~280 MB and
-    # the pfe front ends enforce a 6 GiB per-user cgroup (2026-08-26: the first
+    # shared login nodes can enforce a 6 GiB per-user cgroup (2026-08-26: the first
     # version of this fixture was OOM-killed there)
     img = np.empty((H, W), dtype=np.uint8)
     for r0 in range(0, H, 200):

@@ -12,7 +12,7 @@ Description: PROTOTYPE (kh9pc, 2026-08-26) -- detection of the periodic mark
     by block along x -- never a whole-frame or decimated-frame read).
 
     What is on the rails (NRO TCS-20055/69 "Recorded Data" + the 2026-08-26
-    zooms of F013 / cg A010 / iceland A025 / ops196 A004 / ops327 A004):
+    zooms of F013 / A010 / ops533 A025 / ops196 A004 / ops327 A004):
       * a DENSE train, one mark every ~9.1 mm (~1300 px at 7 um): regular on
         the time-track edge (500-cycle pulse), gappy = serialized TIME WORD on
         the titling edge, starting at the centre of format (first mark seen
@@ -48,7 +48,7 @@ from numpy.typing import NDArray
 
 # rasterio / GDAL are imported lazily inside the functions that read the mosaic
 # so the detection core (cv2 + numpy) and the train fit stay importable and
-# testable in a ~100 MB process (the pfe front ends cap a user at 1.8 GiB).
+# testable in a ~100 MB process (shared login nodes can cap a user at 1.8 GiB).
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +127,7 @@ def anchors_from_joblib(path: str | Path) -> tuple[RailAnchors, Path | None]:
         return lambda x: np.asarray(m.predict(np.asarray(x, dtype=float).reshape(-1, 1)), dtype=float).ravel()
 
     # 2026-09-18: the prototype assumed a Mixed/Collimation wrapper that carries a
-    # .poly_strategy. A block with no collimation lines (nepal ops251, mission 1205) selects a
+    # .poly_strategy. A block with no collimation lines (mission 1205 ops251) selects a
     # bare PolyStrategy, which IS the poly strategy and has the detector directly.
     _poly = getattr(sel, "poly_strategy", None) or sel
     vd = getattr(_poly, "vertical_detector", None)
@@ -439,10 +439,10 @@ def refine_marks(mosaic: Path, marks: list[Mark], pitch_um: tuple[float, float],
             n, cc = cv2.connectedComponents(bright.astype(np.uint8), lbl, connectivity=8)
             cid = cc[h, h]
             if cid == 0 or m.kind == "wheel":
-                # a WAGON WHEEL (missions 1214-1219: open ring + cross, dark hub -- cg A006 measured
+                # a WAGON WHEEL (missions 1214-1219: open ring + cross, dark hub -- test frame A006 measured
                 # ~50 px outer diameter, ~6 px stroke, hub 24-50 DN on a 250 peak) has no bright
                 # pixel at the template centre; take the component nearest the centre instead.
-                # 2026-09-20 (cg A007, 4 of ~81 top wheels kept; A006 25 and the lattice recovered the
+                # 2026-09-20 (A007, 4 of ~81 top wheels kept; A006 25 and the lattice recovered the
                 # rest): at 50 % of the peak the RING fragments into arcs (ring ~160 DN against 240 on
                 # the cross arms), the arc's centroid sits off the hub, its box is not round and the
                 # isolation annulus lands on the far side of the ring. Threshold the wheel at 25 % so
@@ -955,7 +955,7 @@ def recover_missing_rail(mosaic: Path, marks: list[Mark], trains: list[Train], a
                          min_marks: int = 6, min_frac: float = 0.25, row_tol_px: float = 40.0) -> list[Train]:
     """Cross-rail recovery of a scan-angle train the blind pass missed on ONE rail.
 
-    2026-09-20 (cg A006/A007/A008): the bottom-rail wagon wheels are printed at every slot but only 30-45 DN over a
+    2026-09-20 (frames A006/A007/A008): the bottom-rail wagon wheels are printed at every slot but only 30-45 DN over a
     17 DN base (the top ones ~240), so none of them passed the blind 0.45 template score, the rail got no row, no
     train, and recover_slots (which needs a train on that rail) had nothing to extend; the frame was placed on the
     top rail alone with sigma 1 px and no rail-difference check. When one rail carries the mission's scan-angle
@@ -963,7 +963,7 @@ def recover_missing_rail(mosaic: Path, marks: list[Mark], trains: list[Train], a
     whole search band (BAND_INNER..BAND_OUTER mm outward from that rail's line, +-xt in x for the ~-65..-90 px
     per-camera rail offset) is matched with the disk + wheel bank at the recovery thresholds; the hits must form
     ONE row (mode of dy within row_tol_px, >= min_marks and >= min_frac of the slots) clear of the rail's existing
-    rows (the time track sits 160 px away on cg). The row is added, its train fitted by fit_train like any other,
+    rows (the time track sits 160 px away there). The row is added, its train fitted by fit_train like any other,
     and every mark of it is tagged recovered (the CSV / figure show it). Returns the new trains."""
     import rasterio
     from rasterio.windows import Window
@@ -985,7 +985,7 @@ def recover_missing_rail(mosaic: Path, marks: list[Mark], trains: list[Train], a
             same = [t for t in trains if t.side == side and t.label == cls_]
             if any(t.n_inliers >= 0.5 * ref.n_inliers for t in same):
                 continue
-            # a WEAK same-class train (cg A007: 5 blind-pass wheels of 90 became a 5/52 "mid" row once 5-mark rows
+            # a WEAK same-class train (A007: 5 blind-pass wheels of 90 became a 5/52 "mid" row once 5-mark rows
             # fit) is replaced: its marks stay and are re-found through the dedupe below, its row id is retired
             weak_rows = {t.row for t in same}
             for t in same:
@@ -1101,7 +1101,7 @@ def analyse(mosaic: Path, anchors: RailAnchors, out_dir: Path, entity: str, tag:
             t = fit_train(marks, side, row, anchors, sections=sections)
             if t is not None:
                 trains.append(t)
-    # a scan-angle train on one rail only: predict the other rail's marks from it (2026-09-20, cg A006-A008)
+    # a scan-angle train on one rail only: predict the other rail's marks from it (2026-09-20, A006-A008)
     recover_missing_rail(mosaic, marks, trains, anchors, rows_by_side, row_curves, sides=sides, sections=sections)
     # lattice-guided recovery of faint / end marks on the scan-angle trains, then refit those trains
     added = recover_slots(mosaic, marks, trains, anchors, row_curves)

@@ -110,13 +110,13 @@ def compute_row_profile(
         textured = np.convolve(textured.astype(float), k / k.sum(),
                                mode="same") > 0.5
 
-    # MIDDLE-OUT content span (David 2026-08-21): the strip center is
+    # MIDDLE-OUT content span (2026-08-21): the strip center is
     # always exposed film; walk outward and accept a content edge only at
     # a TERMINAL margin — a non-textured run that continues to the raster
     # end with at most thin structured interruptions (timing marks /
     # collimation lines are <=~150 full-res rows each). Interior
     # low-texture spans (calm dark water, bright textureless snow/ice —
-    # David's caveat) are NOT terminal: texture resumes beyond them, so
+    # a known caveat) are NOT terminal: texture resumes beyond them, so
     # the walk continues through. "Edge-in" searching cannot make this
     # distinction; middle-out gets it for free.
     n = len(textured)

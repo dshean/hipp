@@ -55,7 +55,7 @@ def tps_from_estimate(src_pts, dst_pts):
 
     ``from_estimate`` landed after scikit-image 0.25; the older API is
     ``estimate(src, dst) -> bool`` mutating the instance. hipp must run on
-    both (HECC env carries 0.25.0 — 2026-07-19)."""
+    both (one production environment carries 0.25.0 — 2026-07-19)."""
     from skimage.transform import ThinPlateSplineTransform
 
     if hasattr(ThinPlateSplineTransform, "from_estimate"):
@@ -203,7 +203,7 @@ class RestitutionStrategy(FittingClass):
 
         A strategy unpickled with its transformation already cached never ran
         ``_compute_transformation`` in this process, so the canvas-space geometry it stores
-        (``_top_dst_`` ...) is absent (job 25158475, 2026-09-19). Recompute it here and REFUSE
+        (``_top_dst_`` ...) is absent (found 2026-09-19). Recompute it here and REFUSE
         if the recomputed crop_offset / output_size differ from the cached ones: the sidecar
         must describe the warp that was (or will be) written, not a different one.
         """
@@ -261,7 +261,7 @@ class RestitutionStrategy(FittingClass):
         from hipp.image import remap_tif_blockwise
         # source_raster: the SAME frame from another merge (merged_v2_nocut/ instead of merged/, whose film
         # margins are zeroed by the old border cut -- dshean 2026-09-19: "encroaching black nodata" truncated the
-        # labels on every block but nepal). The geometry is identical; only the margin pixels differ.
+        # labels on every block but mission 1205 ops251). The geometry is identical; only the margin pixels differ.
         src = str(source_raster) if source_raster else str(ext.raster_filepath)
         side["source_raster"] = src
         remap_tif_blockwise(src, output_path, ext.inverse_remap, ext.output_size,
@@ -351,7 +351,7 @@ def detect_ruptures(vec: NDArray[np.number], threshold: float, reverse_scan: boo
 
 
 # ---- conservative content-edge detection (shared across ALL strategies) ----
-# David 2026-07-22: the delivered exposure edge must ERR INWARD and never admit
+# 2026-07-22: the delivered exposure edge must ERR INWARD and never admit
 # black frame / margin / section-mosaic steps -- an invariant for EVERY strategy
 # (Collimation with a line anchor, Poly/Flat without one), so these primitives
 # live in base and are reused everywhere.
@@ -367,7 +367,7 @@ def _featureless_edge(
     """Outward index of the exposure edge in one column vector ordered from the
     CONTENT side outward toward the frame (index 0 = deepest content).
 
-    Simple and DN-first (David 2026-07-22): walking outward, the edge is the
+    Simple and DN-first (2026-07-22): walking outward, the edge is the
     first row that begins a SUSTAINED FEATURELESS run -- either near-black
     (``DN <= black_dn``; the merged section-mosaic black frame is essentially 0,
     measured ~9) OR flat (rolling std over ``win`` samples ``<= flat_std``; the
@@ -399,7 +399,7 @@ def _featureless_edge(
                 # of the transition, so the strided-read quantisation (~10 px per
                 # sample at the transition, a content/frame average) can never
                 # place the delivered edge one row out INTO the frame. Errs inward
-                # by construction (David 2026-07-22). None when the run starts at
+                # by construction (2026-07-22). None when the run starts at
                 # index 0 (no content on the inner side).
                 edge = i - sustain
                 return edge if edge >= 0 else None
@@ -435,7 +435,7 @@ def detect_content_edges(
 
 class _InwardEnvelopeModel:
     """Exposure-edge model = a RANSAC polynomial CLAMPED to the INWARD envelope
-    of the per-column detected transitions (David 2026-07-22).
+    of the per-column detected transitions (2026-07-22).
 
     The merged frames are mosaics of scan sections whose black frame starts at
     DIFFERENT rows; a single smooth curve fitted through them can pass OUTSIDE a

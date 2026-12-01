@@ -225,10 +225,10 @@ def _flatten_band_windowed(
     min_valid: int = 200,
     out_dtype: DTypeLike | None = None,
 ) -> tuple[NDArray[np.number], EdgeFlattenStats]:
-    """Moving-window flavor of :func:`_flatten_band` (David 2026-07-19).
+    """Moving-window flavor of :func:`_flatten_band` (2026-07-19).
 
     The full-row-median model assumes edge rows are radiometrically
-    homogeneous artifact (film margin / collimation line). Iceland-class
+    homogeneous artifact (film margin / collimation line). Some
     strips violate this: edge rows contain REAL heterogeneous scene (dark
     ocean + bright ice), and a row-wide shift+gain computed from an
     ocean-dominated median blows local bright ice up to ~4x (measured
@@ -358,7 +358,7 @@ def flatten_collimation_band_vrt(
     never touched, and every GDAL reader (incl. ASP's bundled GDAL — plain
     SimpleSource, no pixel functions) sees a seamless flattened image.
 
-    Radiometric contract (David 2026-07-18): the flatten must introduce NO
+    Radiometric contract (2026-07-18): the flatten must introduce NO
     saturation. The full-rewrite flavor clips corrected band values at the
     input dtype ceiling (255 for Byte scans) — measured to inflate the
     saturated-pixel population 5x-15,000x on KH-9 PC missions 1214/1216.
@@ -374,10 +374,10 @@ def flatten_collimation_band_vrt(
     ``saturation_dn`` is deliberately not offered here: original saturated
     pixels remain data, exactly as in the source.
 
-    ``mask_dark_margin`` (2026-07-19, WA merge-only frames): rigid per-tile
+    ``mask_dark_margin`` (2026-07-19, merge-only frames): rigid per-tile
     placement in ``image_mosaic`` leaves a TILTED/stepped black film margin
-    (height varies per column; docs/wa_residual_crop_analysis_2026-07-19.md
-    in kh9pc_stereo) that no rectangular crop can remove without content
+    (height varies per column; measured on a private pipeline's test block,
+    2026-07-19) that no rectangular crop can remove without content
     loss. When True, each edge band gets a per-column content-start (first
     sustained ``dark_min_run``-row run of >= ``dark_thresh`` DN scanning
     inward from the physical edge) and every pixel edge-side of it is set

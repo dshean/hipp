@@ -443,7 +443,7 @@ def remap_tif_blockwise(
 
                 # Remap. Defensive float32/contiguous cast: cv2.remap asserts
                 # CV_32FC1 maps, and upstream dtype promotion can yield
-                # float64 on some blocks (hit on the WA merge-only
+                # float64 on some blocks (hit on a merge-only
                 # restitution test 2026-07-19, cv2 4.10 / skimage 0.25 env).
                 remapped_block = cv2.remap(
                     np.ascontiguousarray(src_block),

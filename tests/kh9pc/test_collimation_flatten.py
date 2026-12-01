@@ -238,7 +238,7 @@ def test_vrt_mode_matches_rewrite_and_never_clips(tmp_path):
 
 def test_vrt_mode_dark_margin_mask(tmp_path):
     """mask_dark_margin: a TILTED black film margin (per-column height, the
-    WA merge-only signature) is zeroed per column in the edge bands, content
+    merge-only signature) is zeroed per column in the edge bands, content
     is untouched, and the composite VRT carries NoDataValue 0."""
     from hipp.kh9pc.collimation_flatten import flatten_collimation_band_vrt
 

@@ -111,7 +111,7 @@ class CollimationStrategy(RestitutionStrategy):
     # old 3%-height strip (~740 px) missed those and locked secondary bands;
     # 10% (~2400-2500 px) covers every measured case with margin, and the
     # line's ~5x prominence over any mark-train/secondary band keeps the
-    # per-column detection on it (David 2026-07-21: size the window to fit the
+    # per-column detection on it (2026-07-21: size the window to fit the
     # line instead of rescuing a too-small window).
     max_width_peak: int = 200
     collimation_line_dist: int = (
@@ -122,8 +122,8 @@ class CollimationStrategy(RestitutionStrategy):
     # (D3C1217 F004: +0.28% line spacing, +0.9% detected width), so 2% separates
     # scan-scale variation from a genuinely wrong line lock.
     min_inliers_threshold: float = 0.5
-    # One-sided waiver (dshean 2026-08-25 "all Iceland images in the block";
-    # iceland ops533 A006): sections a-c are cloud-saturated to the frame edge,
+    # One-sided waiver (dshean 2026-08-25, "all images in the block";
+    # mission 1216 ops533 A006): sections a-c are cloud-saturated to the frame edge,
     # so the TOP line has no detectable peak in ~30 % of the columns (inliers
     # 0.31) while the bottom line is clean (0.67) and the pair separation is
     # physical (21809 vs 21770). After the joint PARALLEL refit the weak side's
@@ -153,11 +153,11 @@ class CollimationStrategy(RestitutionStrategy):
     search_band_rows: int = 4000   # dshean 2026-08-25: fixed slab from each raster edge
     search_inset_bottom: int = 0
     # Exposure edge = the collimation line + a conservative fixed OUTWARD offset
-    # (David 2026-07-22: "set the edge some distance outward from the
+    # (2026-07-22: "set the edge some distance outward from the
     # collimation line to remove the black frame; rather cut a few good pixels
     # in some sections than let redacted or black frame into the cropped
     # images"). The offset is the measured line->exposure-edge distance: across
-    # the correctly-refit WA fits (D3C1217 F002/F003/A003/A004/A005 top+bottom
+    # the correctly-refit fits (D3C1217 F002/F003/A003/A004/A005 top+bottom
     # and F004 top; D3C1210 F020/F021/A022 top+bottom) the per-column edge sits
     # 182-377 px OUTWARD of its collimation line (top ~188-210, bottom
     # 182-377, mission-dependent). ``edge_offset_from_line`` = 180 is at/below
@@ -174,7 +174,7 @@ class CollimationStrategy(RestitutionStrategy):
     edge_offset_from_line: int = 180
     edge_band_inner: int = 90
     edge_band_outer: int = 550
-    # Round 2 (David 2026-07-22): the PRIMARY per-column edge test is simple and
+    # Round 2 (2026-07-22): the PRIMARY per-column edge test is simple and
     # DN-based -- walking OUTWARD from the line, the edge is the last real-content
     # row before a SUSTAINED FEATURELESS run: near-black (DN <= edge_black_dn;
     # the merged section-mosaic black frame is essentially 0, measured ~9) OR a
@@ -189,15 +189,15 @@ class CollimationStrategy(RestitutionStrategy):
     # (``_InwardEnvelopeModel``), so it steps inward at section boundaries and
     # never crosses outward past a black block.
     edge_black_dn: int = 15
-    # ---- DELIVERED CROP (David 2026-07-22 ~23:20 ruling) ----
+    # ---- DELIVERED CROP (2026-07-22 ruling) ----
     # "The collimation lines are the only true geometric markers ... rather
     # than trying to find an edge with a model, use a fixed offset from the
     # collimation line that cuts off all of the black rectangles; the model
     # line should be PARALLEL to the collimation line." The delivered
     # rectangle is cut at line -/+ this offset (OUTWARD, both edges) in the
     # warped frame -- no per-column edge/envelope model feeds the crop (those
-    # remain as QC and a black-leak sentinel). Calibration (detqc 24883964,
-    # ALL 10 frames of both WA missions): the per-column line->content-end
+    # remain as QC and a black-leak sentinel). Calibration (all
+    # 10 frames of the mission 1210 and 1217 test blocks): the per-column line->content-end
     # distance dips to ~87 px at section-mosaic steps (the round-1 "182-377
     # px" range was refit MEDIANS, not per-column minima — a 170 px offset
     # tripped the sentinel on every frame, worst 83 px intrusion on 99/100
@@ -315,7 +315,7 @@ class CollimationStrategy(RestitutionStrategy):
             # edge inward (search_band_rows, ~4000 full-res rows): it brackets the
             # scanner border, the collimation line AND the exposure edge with exposed
             # film beyond it on every frame, without depending on the poly edge model
-            # (ops395 F001/F021 fail there; iceland F024's poly edge sits deeper than
+            # (ops395 F001/F021 fail there; ops533 F024's poly edge sits deeper than
             # its faint line) and without trimming anything from the mosaic. The
             # furniture inside the slab (USGS scanner white plateau, thin white line,
             # dark band -- verified in the archive sections, not introduced by the
@@ -533,7 +533,7 @@ class CollimationStrategy(RestitutionStrategy):
         plus a conservative fixed outward offset, and a per-column texture
         transition may only REFINE it when it lands in a tight band
         [edge_band_inner, edge_band_outer] px OUTWARD of that column's line
-        (David 2026-07-22). A transition beyond the band -- F004's USGS logo
+        (2026-07-22). A transition beyond the band -- F004's USGS logo
         burned into the bottom-left margin sits ~1198 px out and, being bright
         anti-aliased text, keeps the rolling variance HIGH past the true edge
         so the first sustained drop lands at the logo's lower rim; at the LEFT
@@ -552,7 +552,7 @@ class CollimationStrategy(RestitutionStrategy):
         stride = self.poly_strategy.stride
         # Windows must contain the WHOLE line (it can slope ~450 px across the
         # scan — D3C1210; a median-anchored strip end CUT the line at half the
-        # columns and the scan start missed it, David 2026-07-21) plus the
+        # columns and the scan start missed it, 2026-07-21) plus the
         # full outward reach. Per column, the scan starts at the line MODEL's
         # predicted row, never at the strip boundary. x uses PIXEL-CENTER
         # convention matching SubImage's resampled-column binning.
@@ -615,7 +615,7 @@ class CollimationStrategy(RestitutionStrategy):
                     continue
                 r_out = min(cands)                       # innermost outward index
                 local_row = line_local + step * r_out
-                # BAND GATE (round 1, David 2026-07-22): keep only transitions a
+                # BAND GATE (round 1, 2026-07-22): keep only transitions a
                 # plausible line->edge distance OUTWARD of THIS column's line, in
                 # full-res px. Nearer than edge_band_inner = line halo / smooth
                 # near-line content (premature flat trigger); farther than
@@ -652,7 +652,7 @@ class CollimationStrategy(RestitutionStrategy):
                     side, inlier_ratio, self.poly_strategy.min_inliers_threshold)
                 self._edge_results[side] = derived   # audit H-7: never overwrite the poly fit
                 continue
-            # GEOMETRY vs CROP separation (David 2026-07-22 round 3): the edge
+            # GEOMETRY vs CROP separation (2026-07-22 round 3): the edge
             # MODEL is the clean SMOOTH poly2 fit to the accepted inliers -- the
             # only thing that may ever feed a geometric warp, so it must NOT
             # step (a step in the edge = a step in local vertical scale = shear).
@@ -725,7 +725,7 @@ class CollimationStrategy(RestitutionStrategy):
     def _line_x_extent(self, src: rasterio.DatasetReader, step_px: int = 256,
                        prior_px: float = 60.0, min_frac: float = 0.35) -> dict:
         """Sweep x-extent from the collimation LINES themselves (dshean 2026-08-25,
-        iceland A025/A024, ops323 F001/F026: the exposure-edge walk stops inside dark
+        ops533 A025/A024, ops323 F001/F026: the exposure-edge walk stops inside dark
         ocean or fog, and block-end scans are truncated). The line pair is exposed by
         the camera across the whole sweep whatever the scene, so the outermost columns
         where a ridge sits on the fitted line row bound the sweep independently of
@@ -1048,7 +1048,7 @@ class CollimationStrategy(RestitutionStrategy):
         """Conservative content-edge model for one edge: the exposure-edge
         refit's inward-envelope ``crop_model`` when present, else its (already
         conservative) derived line+offset ``model``. Since the fixed-offset
-        crop ruling (David 2026-07-22) this feeds ONLY the black-leak sentinel
+        crop ruling (2026-07-22) this feeds ONLY the black-leak sentinel
         and QC figures -- never the delivered crop, never the geometry."""
         r = self._edge_results.get(side, self.poly_strategy._results[side])
         return r.crop_model if getattr(r, "crop_model", None) is not None else r.model
@@ -1083,7 +1083,7 @@ class CollimationStrategy(RestitutionStrategy):
         left = left * sx
 
         # inverse source destination (important). GEOMETRY: the warp uses ONLY
-        # the smooth collimation line models -> no shear (David 2026-07-22 r3).
+        # the smooth collimation line models -> no shear (2026-07-22 r3).
         deformation = tps_from_estimate(dst, src)
 
         # ---- SPEC-SNAPPED DELIVERED CROP (dshean 2026-08-23: "fine to
@@ -1093,8 +1093,8 @@ class CollimationStrategy(RestitutionStrategy):
         # the FiducialStrategy convention -- so every frame in a block is
         # one geometry class (the 2026-07-22 fixed-offset +-75 px crop
         # delivered 21920 rows vs the spec 21771 and per-frame widths;
-        # all six casa Collimation frames failed the per-frame spec gate,
-        # rebuild24 25024328). crop_offset_from_line* now feed only the
+        # all six Collimation frames of a private pipeline's test block failed the per-frame
+        # spec gate). crop_offset_from_line* now feed only the
         # QC overlay. Geometry/warp above is untouched.
         from hipp.kh9pc.kh9_image_spec import KH9ImageSpec
         ew, eh = KH9ImageSpec.from_raster_filepath(self.raster_filepath_).expected_size
@@ -1118,7 +1118,7 @@ class CollimationStrategy(RestitutionStrategy):
         # longer drives the crop, but wherever it detects content ending
         # INSIDE the fixed rectangle, that section's black block would
         # survive -- warn with the worst intrusion so an out-of-family frame
-        # (offset calibrated on measured WA frames) is caught in QC.
+        # (offset calibrated on measured frames) is caught in QC.
         sep = max(float(np.median(y_bot_src) - np.median(y_top_src)), 1.0)
         scale = self.collimation_line_dist / sep
         for side, line_src, line_dst, bound in (
@@ -1292,7 +1292,7 @@ def detect_collimation_candidates(x: NDArray[np.number], max_peak_width: int, k:
     smooth = gaussian_filter1d(np.asarray(x, dtype=np.float64), sigma=sigma)
     # Only the zero pixels themselves are excluded -- NO dilation: on dark
     # scan sessions the unexposed film margin is DN 0 right up to the
-    # collimation line (iceland F024: 5/100 columns paired, top inliers 0.15
+    # collimation line (ops533 F024: 5/100 columns paired, top inliers 0.15
     # with a 200-px guard), so a guard band masks the line. A step from 0 to
     # bright film is not a compact ridge and pairing rejects any thin white
     # border line by separation, so the guard is not needed for them.
@@ -1318,7 +1318,7 @@ def detect_collimation_peak(x: NDArray[np.number], max_peak_width: int, sigma: i
     or the global maximum as a fallback when no compact peak is found.
     """
     smooth = gaussian_filter1d(np.asarray(x, dtype=np.float64), sigma=sigma)
-    # dshean 2026-08-25 (ops323 F013/F026, iceland F024/F025/A025 "edge locks"):
+    # dshean 2026-08-25 (ops323 F013/F026, ops533 F024/F025/A025 "edge locks"):
     # the collimation line is a THIN BRIGHT RIDGE with film on both sides. The
     # gradient-pair test below fell back to the global maximum whenever the strip
     # held a scan-window edge (canvas 0 -> bright film = one huge rising gradient,

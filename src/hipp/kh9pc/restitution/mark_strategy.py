@@ -4,8 +4,8 @@ Description: Mark-based restitution -- the printed scan-angle ladder carries the
     geometry, the collimation lines (or the film edges) still carry y, and the
     exposure edges are demoted to a conservative crop plus QA.
 
-    Confirmed architecture, dshean 2026-08-30 (kh9pc_stereo
-    docs/per_frame_canvas_design_2026-08-30.md secs 10-12):
+    Confirmed architecture, dshean 2026-08-30 (a private pipeline's
+    per-frame canvas design note, secs 10-12):
 
       "we want to get to the point where left/right edges are not important for
        success, and we are conservatively cropping to eliminate unexposed areas,
@@ -1212,11 +1212,11 @@ class MarkStrategy(_MarkPlacementMixin, CollimationStrategy):
 class MarkPolyStrategy(_MarkPlacementMixin, PolyStrategy):
     """Film-edge y rectification + mark-derived x placement, for the no-line missions.
 
-    Mission 1205 (nepal ops251) carries no usable collimation lines (dshean ruling
+    Mission 1205 (ops251) carries no usable collimation lines (dshean ruling
     2026-08-28), so the anchor is a measured FILM feature rather than a fixed window.
     That distinction is the whole finding: the fleet detector anchored its band on
     the restitution crop extent (a fixed 21771-row window), which lands ~1000 px
-    inside the exposure on several nepal frames, and F050's "marks" were mountains.
+    inside the exposure on several ops251 frames, and F050's "marks" were mountains.
     Re-anchored on a measured film edge the same frames show clean printed labels
     ("251 050", "2-30", "02 APR") -- the 2026-08-30 18:00 overturn of the "1205 has
     no labels" null.

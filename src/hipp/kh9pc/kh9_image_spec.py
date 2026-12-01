@@ -20,7 +20,7 @@ IMAGE_HEIGHT_PX: int = 21771
 # ... but which FEATURE the canvas height measures is a per-mission ruling, so it is
 # overridable by KH9_IMAGE_HEIGHT_PX the same way the sector width is by
 # KH9_SECTOR_WIDTH_PX. 21771 px = 152.4 mm = the printed COLLIMATION LINE pair. If a
-# block is restituted to a different feature -- e.g. nepal ops251, where the delivered
+# block is restituted to a different feature -- e.g. mission 1205 ops251, where the delivered
 # geometry is the RUPTURE (film frame) edge and its separation measures 22059 px =
 # 154.4 mm, ~1 mm outside the line on each side -- the canvas MUST be that feature's
 # separation. Cutting at one feature while declaring the other's height bakes a

@@ -261,8 +261,8 @@ class FiducialStrategy(RestitutionStrategy):
             # Clamp BEFORE constructing the Window: rasterio validates at
             # init, so a negative predicted row raises ValueError there and
             # the height<=0 guard below never runs (2026-08-21: the fitted
-            # top-edge poly dips below 0 on several 2026-vintage casa
-            # scans — jobs 25016147 frames A011/A016/F011/F017).
+            # top-edge poly dips below 0 on several 2026-vintage scans of
+            # a private pipeline's test block, frames A011/A016/F011/F017).
             if side == "top":
                 top_row = int(self.poly_strategy.top_.model.predict(np.array([[w_center]])).flat[0])
                 top_row = max(0, min(top_row, src.height))

@@ -236,3 +236,36 @@ def test_fit_train_coded_and_regular():
     assert set(fits) == {"dense", "mid"}
     assert fits["dense"].n_missing == 0 and fits["dense"].coded is False and fits["dense"].n_beyond_left >= 1
     assert abs(fits["mid"].period_px - 3803.0) < 1.0
+
+
+# ---- period selection with debris between marks (2026-12-02, wa ops323 forward frame 11) ----
+def _gaps(period: float, n: int, debris_at: tuple[float, ...] = ()) -> np.ndarray:
+    xs = [1000.0 + period * k for k in range(n)] + [1000.0 + period * f for f in debris_at]
+    return np.diff(np.sort(np.array(xs)))
+
+
+def test_pick_period_debris_at_half_slot_keeps_the_fundamental() -> None:
+    from hipp.kh9pc.restitution.timing_marks import _pick_period
+
+    d = _gaps(1313.0, 60, debris_at=(20.5,))               # a dense time track, one hit halfway between two marks
+    assert abs(_pick_period(d, 7.0, legacy=True)[0] - 656.5) < 1.0     # the old rule: one more supported gap at P/2
+    assert abs(_pick_period(d, 7.0)[0] - 1313.0) < 1.0
+
+
+def test_pick_period_debris_on_a_five_degree_row() -> None:
+    from hipp.kh9pc.restitution.timing_marks import _pick_period
+
+    d = _gaps(18990.0, 18, debris_at=(7.0 + 1.0 / 3.0,))   # 18 marks in 90 degrees, one hit a third of a slot on
+    assert abs(_pick_period(d, 7.0, legacy=True)[0] - 6330.0) < 5.0
+    P, support = _pick_period(d, 7.0)
+    assert abs(P - 18990.0) < 60.0 and support == 16     # the 5-degree class; the two gaps beside the hit are off it
+
+
+def test_pick_period_leaves_a_class_period_and_a_real_half_period_alone() -> None:
+    from hipp.kh9pc.restitution.timing_marks import _pick_period
+
+    d = _gaps(1313.0, 60)
+    assert _pick_period(d, 7.0) == _pick_period(d, 7.0, legacy=True)
+    d = _gaps(656.5, 60)                                    # a lattice that really has the half period: 1313 holds no gap
+    assert _pick_period(d, 7.0) == _pick_period(d, 7.0, legacy=True)
+    assert abs(_pick_period(d, 7.0)[0] - 656.5) < 1.0

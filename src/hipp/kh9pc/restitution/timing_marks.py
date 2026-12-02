@@ -685,6 +685,48 @@ def _period_candidates(d: NDArray, pitch_x: float) -> list[float]:
     return cands
 
 
+def _pick_period(d: NDArray, pitch_x: float, legacy: bool = False) -> tuple[float, int]:
+    """The lattice period (px) of one rail row from the gaps ``d`` between its marks, and the number of gaps on it.
+
+    A gap supports a candidate period P when it is within max(60 px, 4 % of P) of a whole multiple of P (an ABSOLUTE
+    test since 2026-09-19: a fraction that grows with the multiple let a 5-mark scan-angle row "support" a dense
+    period). Every sub-multiple of the true period is supported by every gap the period is, so support alone cannot
+    choose between P, P/2 and P/3.
+
+    The most-supported candidate wins; a nominal period class and then the larger period break exact ties (the
+    P-vs-2P tie of a coded train with all-even gaps goes to the nominal P).
+
+    Added 2026-12-02: a winner OUTSIDE every nominal class is replaced by its double or triple when that multiple is
+    inside a nominal class and loses no more than two supported gaps, or 10 % of them. One debris hit between two marks gives P/2
+    two more supported gaps than P, so a rail with debris was fitted at half or a third of its period with half or two
+    thirds of its slots "missing": wa ops323 forward frame 11 (dense row at 656 px for 1313, 258 of 519 slots; the
+    5-degree row at 9495 and 6329 px for 18990), where no row was then in the scan-angle class and the frame got no
+    00. A winner inside a nominal class is never replaced. ``legacy=True`` is the rule without the replacement, for
+    the regression comparison of the two rules on stored mark tables.
+    """
+    def _nominal(P_px: float) -> bool:
+        mm = P_px * pitch_x / 1000.0
+        return any(abs(mm - c) <= PERIOD_CLASS_TOL * c for c in PERIOD_CLASSES_MM.values())
+
+    scored = []
+    for P in _period_candidates(d, pitch_x):
+        if P <= 20:
+            continue
+        mult = d / P
+        tol = max(60.0, 0.04 * P)
+        ok = np.abs(d - np.round(mult) * P) <= tol
+        ok &= np.round(mult) >= 1
+        scored.append((int(ok.sum()), _nominal(P), float(P)))
+    best = max(scored)
+    if not legacy and not best[1]:
+        # one debris hit costs the true period TWO gaps: 2 of 17 on a 5-degree row, so the allowance is two gaps or 10 %
+        ups = [c for c in scored if c[1] and best[0] - c[0] <= max(2, 0.1 * best[0])
+               and any(abs(c[2] / best[2] - k) <= 0.03 * k for k in (2, 3))]
+        if ups:
+            best = max(ups, key=lambda c: (c[0], c[2]))
+    return best[2], best[0]
+
+
 def fit_train(marks: list[Mark], side: str, row: int, anchors: RailAnchors, max_iter: int = 8,
               sections=None) -> Train | None:
     ms = sorted([m for m in marks if m.side == side and m.row == row], key=lambda m: m.x)
@@ -700,32 +742,8 @@ def fit_train(marks: list[Mark], side: str, row: int, anchors: RailAnchors, max_
     pitch_x = anchors.pitch_um[0]
     d = np.diff(xs)
 
-    def _nominal(P_px: float) -> bool:
-        mm = P_px * pitch_x / 1000.0
-        return any(abs(mm - c) <= PERIOD_CLASS_TOL * c for c in PERIOD_CLASSES_MM.values())
-
-    best = None
-    for P in _period_candidates(d, pitch_x):
-        if P <= 20:
-            continue
-        mult = d / P
-        # 2026-09-19: the residual test is ABSOLUTE px, not a fraction that grows with the
-        # multiple. With 0.08 x k, a 5-mark scan-angle row (spacing 19 k px) "supported" a
-        # 1301-px dense period at k = 14 with a 1.1-period tolerance, and won the ranking on
-        # A053's top rail. A row is on lattice P when every gap is within a few tens of px of
-        # an integer multiple of P, whatever k is.
-        tol = max(60.0, 0.04 * P)
-        ok = np.abs(d - np.round(mult) * P) <= tol
-        ok &= np.round(mult) >= 1
-        support = int(ok.sum())
-        # Every sub-multiple of the true period also has full integer support, so
-        # rank: most support, then a candidate inside a nominal class (breaks the
-        # P-vs-2P tie of a coded train with all-even gaps), then the LARGER P
-        # (the fundamental, not a sub-harmonic).
-        key = (support, _nominal(P), P)
-        if best is None or key > best[0]:
-            best = (key, P)
-    P = best[1]
+    P, n_support = _pick_period(d, pitch_x)
+    best = ((n_support, True, P), P)
     if len(ms) < 6:
         mm_ = P * pitch_x / 1000.0
         scan_cls = any(abs(mm_ - PERIOD_CLASSES_MM[c]) <= PERIOD_CLASS_TOL * PERIOD_CLASSES_MM[c] for c in ("mid", "sparse"))

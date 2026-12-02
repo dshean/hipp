@@ -269,3 +269,19 @@ def test_pick_period_leaves_a_class_period_and_a_real_half_period_alone() -> Non
     d = _gaps(656.5, 60)                                    # a lattice that really has the half period: 1313 holds no gap
     assert _pick_period(d, 7.0) == _pick_period(d, 7.0, legacy=True)
     assert abs(_pick_period(d, 7.0)[0] - 656.5) < 1.0
+
+
+def test_pick_period_five_degree_row_fitted_at_one_degree() -> None:
+    from hipp.kh9pc.restitution.timing_marks import _pick_period
+
+    d = _gaps(18962.0, 14, debris_at=(3.2, 7.45))          # 14 marks at 5 degrees; one hit a fifth of a slot on, one mid-slot
+    P_old = _pick_period(d, 7.0, legacy=True)[0]
+    assert abs(P_old - 3792.4) < 40.0                       # the 1-degree class: a nominal period, a fifth of the true one
+    assert abs(_pick_period(d, 7.0)[0] - 18962.0) < 60.0
+
+
+def test_pick_period_does_not_promote_a_row_with_little_support() -> None:
+    from hipp.kh9pc.restitution.timing_marks import _pick_period
+
+    d = np.array([3803.0, 7606.0, 19014.0, 5100.0, 9000.0])   # six marks, one gap on the 5-degree period: debris
+    assert _pick_period(d, 7.0) == _pick_period(d, 7.0, legacy=True)

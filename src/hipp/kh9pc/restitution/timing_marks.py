@@ -696,12 +696,15 @@ def _pick_period(d: NDArray, pitch_x: float, legacy: bool = False) -> tuple[floa
     The most-supported candidate wins; a nominal period class and then the larger period break exact ties (the
     P-vs-2P tie of a coded train with all-even gaps goes to the nominal P).
 
-    Added 2026-12-02: a winner OUTSIDE every nominal class is replaced by its double or triple when that multiple is
-    inside a nominal class and loses no more than two supported gaps, or 10 % of them. One debris hit between two marks gives P/2
+    Added 2026-12-02: a winner is replaced by a whole multiple of itself that is inside a nominal class and loses no
+    more than two supported gaps, or 10 % of them, and still holds 60 % of the row's gaps (at least five), in two cases. (1) The winner is outside every nominal class: its
+    double or triple. (2) More than half of the gaps skip slots (the median gap is two periods or more), whatever
+    the winner's class: its multiple up to five. Case 2 is a 5-degree row fitted at 1 degree, 13 marks in 56 slots,
+    on a mission whose ladder is 5 degrees: 1 degree is a class too, so case 1 does not see it. One debris hit between two marks gives P/2
     two more supported gaps than P, so a rail with debris was fitted at half or a third of its period with half or two
     thirds of its slots "missing": wa ops323 forward frame 11 (dense row at 656 px for 1313, 258 of 519 slots; the
     5-degree row at 9495 and 6329 px for 18990), where no row was then in the scan-angle class and the frame got no
-    00. A winner inside a nominal class is never replaced. ``legacy=True`` is the rule without the replacement, for
+    00. A full train (median gap of one period) inside a nominal class is never replaced. ``legacy=True`` is the rule without the replacement, for
     the regression comparison of the two rules on stored mark tables.
     """
     def _nominal(P_px: float) -> bool:
@@ -718,12 +721,18 @@ def _pick_period(d: NDArray, pitch_x: float, legacy: bool = False) -> tuple[floa
         ok &= np.round(mult) >= 1
         scored.append((int(ok.sum()), _nominal(P), float(P)))
     best = max(scored)
-    if not legacy and not best[1]:
-        # one debris hit costs the true period TWO gaps: 2 of 17 on a 5-degree row, so the allowance is two gaps or 10 %
-        ups = [c for c in scored if c[1] and best[0] - c[0] <= max(2, 0.1 * best[0])
-               and any(abs(c[2] / best[2] - k) <= 0.03 * k for k in (2, 3))]
-        if ups:
-            best = max(ups, key=lambda c: (c[0], c[2]))
+    if not legacy:
+        mult = np.round(d / best[2])
+        skipping = bool(mult.size) and float(np.median(mult[mult >= 1])) >= 2.0 if (mult >= 1).any() else False
+        if not best[1] or skipping:
+            # one debris hit costs the true period TWO gaps: 2 of 17 on a 5-degree row, so the allowance is two gaps or 10 %
+            ks = (2, 3) if not skipping else (2, 3, 4, 5)
+            # ... and the multiple must hold most of the row by itself: 60 % of the gaps and at least five of them (a
+            # row of six marks with one gap on a class period is debris, not a ladder)
+            ups = [c for c in scored if c[1] and best[0] - c[0] <= max(2, 0.1 * best[0]) and c[0] >= max(5, 0.6 * d.size)
+                   and any(abs(c[2] / best[2] - k) <= 0.03 * k for k in ks)]
+            if ups:
+                best = max(ups, key=lambda c: (c[0], c[2]))
     return best[2], best[0]
 
 

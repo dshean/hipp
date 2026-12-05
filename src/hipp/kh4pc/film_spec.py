@@ -69,6 +69,11 @@ class PanoramicFilmSpec:
     section_order: str = "dcba"
     #: which feature defines the across-film datum of a restituted frame
     datum: Literal["traces", "format_edges"] = "format_edges"
+    #: height of the delivered image across the film: the fully exposed format, inside both
+    #: soft format edges (the rows where the image level reaches its plateau)
+    image_height_mm: float = 0.0
+    #: pixel pitch of the restituted canvas
+    canvas_pitch_um: float = 7.0
     #: free-text provenance of the numbers above
     sources: dict[str, str] = field(default_factory=dict)
 
@@ -83,6 +88,15 @@ class PanoramicFilmSpec:
     def exposed_length_mm(self) -> float:
         """Length of the whole panoramic exposure, out-of-focus ends included."""
         return self.usable_length_mm + 2.0 * self.out_of_focus_end_mm
+
+    def canvas_size(self) -> tuple[int, int]:
+        """(width, height) of the restituted canvas, px: the usable sector along the film and
+        ``image_height_mm`` across it at ``canvas_pitch_um``, both rounded to an even number."""
+        if self.image_height_mm <= 0:
+            raise ValueError(f"{self.name}: no image_height_mm, the canvas height is not defined")
+        w = 2 * int(round(0.5 * self.usable_length_mm * 1000.0 / self.canvas_pitch_um))
+        h = 2 * int(round(0.5 * self.image_height_mm * 1000.0 / self.canvas_pitch_um))
+        return w, h
 
     def px(self, mm: float, pitch_um: float) -> float:
         """A film length in scan pixels at ``pitch_um``."""
@@ -112,7 +126,11 @@ KH4B = PanoramicFilmSpec(
     center_pair_gap_mm=0.015 * INCH_MM,
     edge_notches=False,
     datum="traces",
+    image_height_mm=54.20,
     sources={
+        "image_height": "measured: the rows where the image reaches 90 % of its plateau are 54.23 to "
+        "54.28 mm apart on 19 frames of two missions (the half-height edges 54.6 to 54.7 mm, the "
+        "drawing 54.53 mm)",
         "format": "drawing: usable format 29.323 x 2.147 in (29.323 in is 70.00 deg at 24 in); "
         "0.209 in exposed but out of focus at each end; film 2.754 in",
         "traces": "drawing: 50 um trace 0.010 in outside one format edge and 0.040 in outside the "
@@ -140,7 +158,10 @@ KH4A = PanoramicFilmSpec(
     rail_hole_pitch_mm=0.0,
     edge_notches=True,
     datum="format_edges",
+    image_height_mm=54.85,
     sources={
+        "image_height": "measured: the rows where the image reaches 90 % of its plateau are 54.91 to "
+        "54.96 mm apart on 12 frames of one mission (the half-height edges 55.3 to 55.5 mm)",
         "format": "NO PRIMARY SOURCE for the lengths along the film: KH-4B drawing values. Format "
         "height measured: 55.3 to 55.5 mm between the half-height edges on 12 frames of one "
         "mission (KH-4B frames measure 54.6 mm against 54.53 mm on the drawing)",

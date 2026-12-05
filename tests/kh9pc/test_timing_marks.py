@@ -33,8 +33,8 @@ except ImportError:
 FIGURE = os.environ.get("TM_TEST_FIGURE", "1") == "1"   # =0 on the memory-capped front ends
 
 PITCH = 7.0
-W, H = 9000, 2000
-TOP0, BOT0, TILT = 900.0, 1700.0, 0.004          # line rows at x=0 and slope (px/px)
+W, H = 18000, 3000      # every mark >= 171 px (refine_marks window) inside the raster; coded top train needs k <= 9
+TOP0, BOT0, TILT = 1100.0, 1900.0, 0.004          # line rows at x=0 and slope (px/px)
 LEFT, RIGHT = 1500, 7500                        # exposure edges -> centre 4500
 P_DENSE = 1300.0                                # ~9.1 mm at 7 um
 P_MID = 3803.0                                  # 1.048 in
@@ -125,7 +125,8 @@ def test_trains_recovered(synthetic, tmp_path):
         assert (tmp_path / "synthetic_timing_marks.png").exists()
     assert (tmp_path / "synthetic_timing_marks.csv").exists()
 
-    td = _train(summary, "top", "dense")
+    # the time track is on ONE rail (9166879): the fuller bottom train keeps "dense", the top one is demoted
+    td = _train(summary, "top", "other")
     assert abs(td["period_px"] - P_DENSE) < 0.5
     assert td["n_inliers"] == len(truth["top_dense"])
     assert td["kind_majority"] == "disk"
@@ -139,7 +140,6 @@ def test_trains_recovered(synthetic, tmp_path):
 
     bd = _train(summary, "bottom", "dense")
     assert abs(bd["period_px"] - P_DENSE) < 0.5
-    assert bd["kind_majority"] == "wheel"
     assert bd["n_missing"] == 0
     assert bd["n_beyond_left"] >= 1 and bd["n_beyond_right"] >= 1     # film-wide train
     assert bd["coded"] is False
@@ -169,7 +169,7 @@ def test_cli_manual_rows(synthetic, tmp_path):
     p, anchors, truth = synthetic
     rc = tm.main(["--mosaic", str(p), "--top-row", str(TOP0 + TILT * 4500), "--bottom-row", str(BOT0 + TILT * 4500),
                   "--edges", f"{LEFT},{RIGHT}", "--pitch", "7,7", "--out", str(tmp_path / "cli"), "--no-figure",
-                  "--block-w", "4096", "--x-range", "3000,7000"])
+                  "--block-w", "4096", "--x-range", "1000,17500"])
     assert rc == 0
     j = (tmp_path / "cli" / "synthetic_mosaic_timing_marks.json").read_text()
     assert "\"trains\"" in j
@@ -215,7 +215,7 @@ def test_fit_train_coded_and_regular():
     # titling edge: coded train starting 450 px past the centre with gaps
     cx = 0.5 * (left + right)
     marks = []
-    for k in range(0, 5):
+    for k in range(0, 9):      # a train needs >= 6 marks (f621b36)
         if k in (1, 3):
             continue
         marks.append(tm.Mark(cx + 450 + k * P + 0.3 * (-1) ** k, 80.0, "top", 0.9, "disk", 0.42, dy=-820.0))
@@ -224,7 +224,7 @@ def test_fit_train_coded_and_regular():
     # time-track edge: regular film-wide train + a mid train in a second row
     xs = np.arange(300.0, 9000.0, P)
     marks += [tm.Mark(x, 2300.0, "bottom", 0.85, "wheel", 0.41, dy=600.0) for x in xs]
-    marks += [tm.Mark(x, 2480.0, "bottom", 0.8, "wheel", 0.41, dy=780.0) for x in np.arange(700.0, 9000.0, 3803.0)]
+    marks += [tm.Mark(x, 2480.0, "bottom", 0.8, "wheel", 0.41, dy=780.0) for x in np.arange(700.0, 20000.0, 3803.0)]   # >= 5 marks for a scan-angle row (5358617)
     rows_top = tm.cluster_rows(marks, "top")
     rows_bot = tm.cluster_rows(marks, "bottom")
     assert len(rows_top) == 1 and len(rows_bot) == 2

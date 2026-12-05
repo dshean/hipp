@@ -28,6 +28,11 @@ def _delivered_models(sub: SubImage, side: str):
     ps = PolyStrategy()
     z = np.zeros((1, 2), dtype=int)
     ps._results = {side: PolyResult(z, z, np.zeros((1, 2)), 1.0, None, sub)}
+    # since 6b2e5b4 the edge oracle runs first and needs the fitted raster path; these
+    # tests cover the legacy content-edge path, so mark the oracle as already run (no fit)
+    path = Path("synthetic.tif")
+    ps._FittingClass__raster_filepath_ = path
+    ps._edge_oracle_, ps._edge_oracle_path_ = {}, path
     return ps._content_edge_model(side)
 
 HW, W = 2000, 1200          # a boundary-anchored search window (no collimation line)

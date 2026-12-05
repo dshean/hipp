@@ -94,7 +94,10 @@ def _strategy_with_lines(src: rasterio.DatasetReader, **kwargs) -> CollimationSt
 def _edge_dist(strat: CollimationStrategy, side: str) -> np.ndarray:
     """Per-column outward distance (px) from the collimation line to the refit edge."""
     cols = np.linspace(0, W, 100).reshape(-1, 1)
-    edge = strat.poly_strategy._results[side].model.predict(cols).ravel()
+    # since 26663ca a line+offset fallback goes to strat._edge_results and never overwrites the
+    # poly fit (audit H-7); the consumer (_crop_bound_model) reads it first, so must the test
+    r = strat._edge_results.get(side) or strat.poly_strategy._results[side]
+    edge = r.model.predict(cols).ravel()
     line = strat._results[side].model.predict(cols).ravel()
     return (line - edge) if side == "top" else (edge - line)
 
@@ -241,8 +244,6 @@ def test_stepped_sections_geometry_smooth_crop_conservative(tmp_path: Path) -> N
     round 3): the GEOMETRY model must stay SMOOTH through the step (a step in the
     edge is shear in the warp), while the separate CONSERVATIVE crop line steps
     inward and never crosses below the shallower section's black start."""
-    from types import SimpleNamespace
-
     black_left, black_right = 2300, 2150          # right section's black is shallower
     src_path = tmp_path / "stepped.tif"
     _write_stepped_raster(src_path, black_left, black_right)
@@ -251,10 +252,6 @@ def test_stepped_sections_geometry_smooth_crop_conservative(tmp_path: Path) -> N
         strat.collimation_line_dist = LINE_BOT - LINE_TOP   # synthetic line spacing -> warp scale ~1
         strat._refit_edges_from_lines(src, 0, W, 1700)
         res = strat.poly_strategy._results["bottom"]
-        # the delivered crop needs the vertical detector's content-column span
-        strat.poly_strategy.vertical_detector = SimpleNamespace(edges_=(0, W), detected_width_=W)
-        strat._FittingClass__raster_filepath_ = src_path   # normally set by fit()
-        tf = strat.transformation_
     cols = np.linspace(0, W, 200)
     geom = res.model.predict(cols.reshape(-1, 1)).ravel()          # feeds the warp
     crop = res.crop_model.predict(cols.reshape(-1, 1)).ravel()     # valid-pixel bound
@@ -268,54 +265,40 @@ def test_stepped_sections_geometry_smooth_crop_conservative(tmp_path: Path) -> N
     assert crop[cols >= W // 2].max() <= black_right + 3, f"crop admitted black: {crop[cols >= W // 2].max()}"
     assert crop[cols < W // 2].max() <= black_left + 3, f"left crop admitted black: {crop[cols < W // 2].max()}"
 
-    # DELIVERED collimation crop (round 4): the output rectangle's bottom bound is
-    # trimmed to the SHALLOWEST content edge, so the shallow section's black is
-    # excluded from the product -- and it is the innermost (shallow) edge, not the
-    # deep one (which would admit the shallow section's black).
-    crop_bot = tf.crop_offset[1] + tf.output_size[1]              # warped bottom row of the product
-    assert crop_bot <= black_right + 5, f"delivered crop admits shallow black: {crop_bot} > {black_right}"
-    assert crop_bot < black_left - 30, f"delivered crop did not take the innermost bottom edge: {crop_bot}"
-    # map that bottom row back to source at a right-section column: it must land
-    # at/above the shallow content edge, never down in the black.
-    src_row = float(tf.deformation(np.array([[3 * W // 4, crop_bot]], dtype=np.float32))[0, 1])
-    assert src_row <= black_right + 8, f"delivered crop bottom maps into black: {src_row}"
 
-
-def test_delivered_crop_is_fixed_line_offset(tmp_path: Path, caplog) -> None:
-    """David 2026-07-22 (~23:20) ruling: the DELIVERED crop is the collimation
-    line shifted a fixed conservative distance OUTWARD -- parallel to the line
-    by construction -- with no per-column edge/envelope model in the crop path.
-    Output height is therefore uniform across frames. When a section's content
-    ends INSIDE the fixed rectangle (offset too generous for this frame), the
-    non-fatal black-leak sentinel must warn."""
+def test_delivered_crop_is_spec_snapped(tmp_path: Path, caplog, monkeypatch) -> None:
+    """2026-08-23 ruling (8c0529b, replacing the 2026-07-22 fixed-offset crop):
+    the DELIVERED canvas is the KH9ImageSpec size, centered on the straightened line
+    pair, so every frame has the same height whatever its section black steps. The
+    non-fatal black-leak sentinel still warns when content ends inside the canvas."""
     import logging
     from types import SimpleNamespace
 
-    def _transform_for(path: Path, black_left: int, black_right: int, offset: int | None = None):
+    from hipp.kh9pc.kh9_image_spec import KH9ImageSpec
+
+    def _transform_for(path: Path, black_left: int, black_right: int, eh: int):
+        # synthetic rasters carry no KH-9 entity name: give the spec size directly
+        monkeypatch.setattr(KH9ImageSpec, "from_raster_filepath",
+                            classmethod(lambda cls, fp: SimpleNamespace(expected_size=(W, eh))))
         _write_stepped_raster(path, black_left, black_right)
         with rasterio.open(path) as src:
             strat = _strategy_with_lines(src)
-            if offset is not None:
-                strat.crop_offset_from_line = offset
             strat.collimation_line_dist = LINE_BOT - LINE_TOP   # warp scale ~1
             strat._refit_edges_from_lines(src, 0, W, 1700)
             strat.poly_strategy.vertical_detector = SimpleNamespace(edges_=(0, W), detected_width_=W)
             strat._FittingClass__raster_filepath_ = path
             return strat, strat.transformation_
 
-    strat, tf = _transform_for(tmp_path / "a.tif", 2300, 2150)
-    # crop bounds = line -/+ fixed offset (top line sits at its median row in
-    # the warped frame); height = line separation + 2*offset, by construction
-    assert abs(tf.crop_offset[1] - (LINE_TOP - strat.crop_offset_from_line)) <= 1
-    assert tf.output_size[1] == strat.collimation_line_dist + 2 * strat.crop_offset_from_line
-
-    # uniform height: different section black-step geometry, same rectangle
-    _, tf2 = _transform_for(tmp_path / "b.tif", 2500, 2400)
-    assert tf2.output_size[1] == tf.output_size[1]
-    assert tf2.crop_offset[1] == tf.crop_offset[1]
-
-    # sentinel: an offset beyond the shallowest line->black distance (250 px
-    # here on the right section) must log the black-leak warning
+    eh = 1201                                              # crop rows 800..2001, inside both sections' content
     with caplog.at_level(logging.WARNING):
-        _transform_for(tmp_path / "c.tif", 2300, 2150, offset=400)
+        _, tf = _transform_for(tmp_path / "a.tif", 2300, 2150, eh)
+    assert not any("black may survive" in r.message for r in caplog.records)
+    assert tf.output_size[1] == eh
+    assert abs(tf.crop_offset[1] - (0.5 * (LINE_TOP + LINE_BOT) - (eh - 1) / 2.0)) <= 1
+    _, tf2 = _transform_for(tmp_path / "b.tif", 2500, 2400, eh)
+    assert tf2.output_size[1] == tf.output_size[1] and tf2.crop_offset[1] == tf.crop_offset[1]
+
+    # sentinel: a canvas reaching past the shallow section's content end (2150) must warn
+    with caplog.at_level(logging.WARNING):
+        _transform_for(tmp_path / "c.tif", 2300, 2150, 1601)  # crop rows 600..2201
     assert any("black may survive" in r.message for r in caplog.records)

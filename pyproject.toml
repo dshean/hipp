@@ -99,5 +99,8 @@ filterwarnings = [
     "ignore::UserWarning",
     # note the use of single quote below to denote "raw" strings in TOML
     'ignore:function ham\(\) is deprecated:DeprecationWarning',
-    "ignore::rasterio.errors.NotGeoreferencedWarning"
+    "ignore::rasterio.errors.NotGeoreferencedWarning",
+    # scikit-image's ThinPlateSplineTransform (0.26.0) calls scipy.spatial.distance_matrix, deprecated in
+    # SciPy 1.18 and removed in 1.20; the warning is raised inside skimage, not hipp
+    'ignore:`(distance_matrix|minkowski_distance|minkowski_distance_p)` is deprecated:DeprecationWarning',
 ]

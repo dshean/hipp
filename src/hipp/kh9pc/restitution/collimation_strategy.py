@@ -45,6 +45,92 @@ class _ParallelLineModel:
         return self.a2 * x ** 2 + self.a1 * x + self.offset
 
 
+class _SmoothLineModel:
+    """Line model of the smooth line options (``line_model`` other than "shared_poly2"): the joint
+    parallel-pair model (``base``) plus a smooth correction sampled on a dense grid ``xk`` -> ``ck``
+    (rows), linearly interpolated and held constant beyond the grid. ``kind`` names the correction:
+    "per_line_smooth" (this line's own picks) or "shared_smooth" (one curve through both lines'
+    residuals plus this line's offset). Module-level so fitted strategies stay joblib-picklable;
+    predict() is sklearn-compatible."""
+
+    def __init__(self, base, xk, ck, inlier_mask, kind, keep_mask=None):
+        self.base = base
+        self.xk = np.asarray(xk, dtype=float)
+        self.ck = np.asarray(ck, dtype=float)
+        self.inlier_mask_ = inlier_mask
+        self.kind = str(kind)
+        self.line_keep_mask_ = keep_mask
+
+    def predict(self, X):
+        x = np.asarray(X, dtype=float).ravel()
+        return np.asarray(self.base.predict(x.reshape(-1, 1)), dtype=float).ravel() + np.interp(x, self.xk, self.ck)
+
+
+def _local_linear(xtr, ytr, xev, sigma):
+    """Gaussian-weighted local-linear smoother of (xtr, ytr) evaluated at xev (falls back to the
+    kernel mean where the local design is degenerate, e.g. a single point within reach)."""
+    xtr = np.asarray(xtr, float); ytr = np.asarray(ytr, float); xev = np.asarray(xev, float)
+    dx = xtr[None, :] - xev[:, None]
+    w = np.exp(-0.5 * (dx / float(sigma)) ** 2)
+    s0 = w.sum(1); s1 = (w * dx).sum(1); s2 = (w * dx * dx).sum(1)
+    t0 = w @ ytr; t1 = (w * dx) @ ytr
+    det = s0 * s2 - s1 * s1
+    out = t0 / np.maximum(s0, 1e-300)
+    ok = det > 1e-9 * np.maximum(s0 * s2, 1e-300)
+    out[ok] = (s2[ok] * t0[ok] - s1[ok] * t1[ok]) / det[ok]
+    return out
+
+
+def _robust_smooth(x, r, sigma, iters=3, k=4.0, floor_px=3.0):
+    """Robust local-linear curve through (x, r): ``iters`` passes, each dropping points farther than
+    max(k * MAD, floor_px) from the current curve. Returns (keep mask, curve at x); the curve is NaN
+    when fewer than 6 points survive."""
+    x = np.asarray(x, float); r = np.asarray(r, float)
+    keep = np.isfinite(r)
+    for _ in range(iters):
+        if keep.sum() < 6:
+            break
+        c = _local_linear(x[keep], r[keep], x, sigma)
+        e = r - c
+        med = float(np.median(e[keep]))
+        mad = 1.4826 * float(np.median(np.abs(e[keep] - med)))
+        keep = np.isfinite(r) & (np.abs(e - med) < max(k * mad, floor_px))
+    if keep.sum() < 6:
+        return keep, np.full(x.size, np.nan)
+    return keep, _local_linear(x[keep], r[keep], x, sigma)
+
+
+def _refine_pick_rows(band, cols, rows, sigma=2.0):
+    """Sub-sample row of each pick on the decimated band: least-squares parabola through the 5 samples
+    around the local maximum of the Gaussian-smoothed column profile (the detector's own smoothing).
+    ``rows`` are the integer local rows the detector picked; NaN where no refinement is possible
+    (edge of the band, no maximum, or an offset of more than 1.5 samples)."""
+    band = np.asarray(band)
+    h = band.shape[0]
+    out = np.full(len(cols), np.nan)
+    t = np.arange(-2, 3)
+    for n, (c, i) in enumerate(zip(cols, rows)):
+        if not (np.isfinite(i) and 2 <= i < h - 2 and 0 <= c < band.shape[1]):
+            continue
+        s = gaussian_filter1d(band[:, int(c)].astype(float), sigma)
+        j = int(i)
+        for _ in range(3):
+            if j - 1 >= 0 and s[j - 1] > s[j]:
+                j -= 1
+            elif j + 1 < h and s[j + 1] > s[j]:
+                j += 1
+        if 2 <= j < h - 2:
+            a2, a1, _ = np.polyfit(t, s[j - 2:j + 3], 2)
+            if a2 < 0:
+                d = -a1 / (2 * a2)
+                if abs(d) <= 1.5:
+                    out[n] = j + d
+    return out
+
+
+LINE_MODELS = ("shared_poly2", "shared_smooth", "per_line_smooth")
+
+
 @dataclass
 class CollimationResult:
     """Fitted collimation line model and diagnostics for one side (top or bottom).
@@ -219,8 +305,31 @@ class CollimationStrategy(RestitutionStrategy):
     # (x_um, y_um) scanner pitch of this scan session (x scale to the canvas; y is
     # already physical through the 21770-px line pair). None -> raster tags or 1:1
     scan_pitch_um: tuple[float, float] | None = None
+    # ---- LINE MODEL (2026-12-04, measured on the stored fits of 254 frames, 13 blocks, 8 missions).
+    # The delivered model is the joint parallel
+    # pair (one shared quadratic + a per-line offset, dshean 2026-08-24), which cannot follow the lines:
+    # held-out RMS 3.7 px at the median frame, against 1.9 px for one smooth curve per line (10k px).
+    #   "shared_poly2"    the joint parallel pair, unchanged (default)
+    #   "shared_smooth"   joint pair + ONE smooth correction through both lines' residuals (still parallel)
+    #   "per_line_smooth" joint pair + a smooth correction per line, through that line's own picks; a line
+    #                     whose curve departs from the shared-smooth curve where its own picks do not
+    #                     support it, departs by more than line_departure_hard_px anywhere, or keeps too
+    #                     few picks FALLS BACK to the shared-smooth curve (logged as a warning, recorded in
+    #                     line_model_used_ / line_model_report_), so a contaminated side cannot drag its line.
+    line_model: str = "shared_poly2"
+    line_smooth_sigma_px: float = 10000.0     # Gaussian scale of the smooth corrections, source px
+    line_refine_subrow: bool = True           # refine the picks below the decimated row sampling first
+    line_departure_px: float = 10.0           # a departure beyond this must be supported by the line's own picks
+    line_departure_hard_px: float = 50.0      # a departure beyond this always falls back
+    line_support_px: float = 20000.0          # support window, +- source px around a departing pick
+    line_support_frac: float = 0.5            # kept picks / detector columns in the window, at least
+    line_support_min: int = 4                 # and at least this many kept picks in the window
+    line_min_kept_frac: float = 0.5           # kept picks / the line's picks below this -> fall back
+    line_min_kept: int = 20                   # fewer kept picks than this -> fall back
 
     def __post_init__(self) -> None:
+        if self.line_model not in LINE_MODELS:
+            raise ValueError(f"line_model must be one of {LINE_MODELS} (got {self.line_model!r})")
         super().__init__()
         self._results: dict[str, CollimationResult] = {}
         self.__transformation_: Transformation | None = None
@@ -286,6 +395,8 @@ class CollimationStrategy(RestitutionStrategy):
         """
         self._joint_refit_ok = False
         self._frame_inset_ok = True
+        self.line_model_used_: dict | None = None
+        self.line_model_report_: dict = {}
         self.frame_inset_px_: tuple[float, float] | None = None
         self._pairing_ = {}
         self.line_extent_ = {}
@@ -397,6 +508,9 @@ class CollimationStrategy(RestitutionStrategy):
                         self._results[bad].inlier_ratio)
             if self._separation_ok:
                 self._joint_parallel_refit()
+                # the line model option (default "shared_poly2" leaves the joint models untouched); every
+                # validation below runs on whatever model it installs
+                self._apply_line_model()
                 # audit H-4: the refit replaces both models -- re-validate, and never
                 # let a refit that broke the separation unlock the one-sided waiver
                 self._validate_separation()
@@ -510,6 +624,165 @@ class CollimationStrategy(RestitutionStrategy):
             "offsets %.1f/%.1f (sep %.1f), kept %d/%d line points",
             o_t, o_b, o_b - o_t, int(keep.sum()), keep.size)
         self._joint_refit_ok = True
+
+    def _refined_pick_rows(self, r: CollimationResult) -> NDArray[np.floating]:
+        """Global rows of one side's picks, refined below the decimated row sampling on the side's own
+        detector band (``_refine_pick_rows``) where ``line_refine_subrow`` is set and the band allows it,
+        else the stored rows. The refinement is ADDED to the stored global row, so it is independent of
+        the block-start / block-centre convention the stored picks were written in."""
+        pg = np.asarray(r.peaks_global, dtype=float)
+        y = pg[:, 1].copy()
+        if not self.line_refine_subrow:
+            return y
+        band = getattr(r.sub_image, "band", None)
+        if band is None:
+            return y
+        cols = np.asarray(r.peaks_local, dtype=float)[:, 0].astype(int)
+        loc = np.rint(r.sub_image.to_local_center(pg)[:, 1])
+        fine = _refine_pick_rows(band, cols, loc)
+        ok = np.isfinite(fine)
+        y[ok] = y[ok] + (fine[ok] - loc[ok]) * float(r.sub_image._scale[1])
+        return y
+
+    def _apply_line_model(self) -> None:
+        """Install the line model named by ``line_model`` on both sides (after the joint parallel refit).
+
+        "shared_poly2" (default): nothing changes; the joint parallel-pair models stay. Otherwise, per
+        side, the residual of the (refined) picks within ``ransac_residual_threshold`` of the joint model
+        gets a robust local-linear curve at ``line_smooth_sigma_px`` (the per-line curve), and both
+        sides' kept residuals, less each side's median, get one robust curve (the shared-smooth curve,
+        parallel by construction). The installed model is the joint model plus the chosen correction.
+
+        A side under "per_line_smooth" FALLS BACK to the shared-smooth curve when (a) its robust curve keeps
+        fewer than ``line_min_kept_frac`` of the line's picks or fewer than ``line_min_kept`` picks (a
+        per-column fraction is not used: the 115k px wide frames of one 30-degree block store picks in only 43-53 of
+        their 100 detector columns, with inlier ratios near 1), (b) its curve departs from the shared-smooth
+        curve by more than ``line_departure_hard_px`` at any kept pick, or (c) it departs by more than
+        ``line_departure_px`` at a kept pick around which, within +-``line_support_px``, the line keeps
+        fewer than max(``line_support_min``, ``line_support_frac`` x the detector columns there) picks: a
+        departure must be carried by the line's own dense picks.
+        Measured on the stored fits (2026-12-04, 254 frames): every departure over 10 px that the band
+        shows as a real line move has 6-10 kept picks in the outer 10 % of the frame; the contaminated
+        or unsupported ones have 1-4 (one weakly supported end, set by its last pick after a gap, has 5).
+        If the shared-smooth curve itself cannot be fitted, both sides keep
+        the joint models (logged). Records the model used and the per-line residual RMS in
+        ``line_model_used_`` / ``line_model_report_``.
+        """
+        import dataclasses
+        mode = getattr(self, "line_model", "shared_poly2")
+        if mode not in LINE_MODELS:
+            raise ValueError(f"line_model must be one of {LINE_MODELS} (got {mode!r})")
+        self.line_model_used_ = {"top": "shared_poly2", "bottom": "shared_poly2"}
+        self.line_model_report_ = {"requested": mode}
+        if mode == "shared_poly2":
+            return
+        if not self._joint_refit_ok:
+            logger.warning("[CollimationStrategy] line model %s requested but the joint parallel refit was not "
+                           "applied -- keeping the per-side fits", mode)
+            self.line_model_used_ = {"top": "per_side_ransac", "bottom": "per_side_ransac"}
+            self.line_model_report_["fallback"] = "no joint refit"
+            return
+        sig = float(self.line_smooth_sigma_px)
+        thr = float(self.ransac_residual_threshold)
+        per = {}
+        for side in ("top", "bottom"):
+            r = self._results[side]
+            base = r.model
+            x = np.asarray(r.peaks_global, dtype=float)[:, 0]
+            y = self._refined_pick_rows(r)
+            res = y - np.asarray(base.predict(x.reshape(-1, 1)), dtype=float).ravel()
+            cand = np.isfinite(res) & (np.abs(res) <= thr)
+            keep_c, curve_c = _robust_smooth(x[cand], res[cand], sig)
+            keep = np.zeros(x.size, bool)
+            keep[np.flatnonzero(cand)[keep_c]] = True
+            curve = np.full(x.size, np.nan)
+            curve[cand] = curve_c
+            off = float(np.median(res[keep])) if keep.any() else 0.0
+            band = getattr(r.sub_image, "band", None)
+            ncols = int(band.shape[1]) if band is not None else int(x.size)
+            # centres of every detector column of this side (with or without a pick): the support denominator.
+            # Placed like the stored picks (median offset of a pick's x from its column index x scale), so the
+            # count is right in either the block-start or the block-centre convention.
+            cl = np.asarray(r.peaks_local, dtype=float)[:, 0]
+            sx = float(r.sub_image._scale[0])
+            x_shift = float(np.median(x - cl * sx)) if x.size else 0.0
+            per[side] = dict(r=r, base=base, x=x, res=res, keep=keep, curve=curve, off=off, ncols=ncols,
+                             xcols=np.arange(ncols) * sx + x_shift)
+        px = np.concatenate([per[s]["x"][per[s]["keep"]] for s in per])
+        pr = np.concatenate([(per[s]["res"] - per[s]["off"])[per[s]["keep"]] for s in per])
+        _, sh = _robust_smooth(px, pr, sig) if px.size >= 6 else (None, np.full(px.size, np.nan))
+        if px.size < 6 or not np.isfinite(sh).all():
+            logger.warning("[CollimationStrategy] line model %s: the shared-smooth curve could not be fitted "
+                           "(%d kept picks on both lines) -- keeping the joint parallel models", mode, px.size)
+            self.line_model_report_["fallback"] = "shared-smooth curve not fitted"
+            return
+        o = np.argsort(px)
+        px_s, sh_s = px[o], sh[o]
+        for side in ("top", "bottom"):
+            P = per[side]
+            k = P["keep"]
+            shared_at = P["off"] + np.interp(P["x"], px_s, sh_s)
+            dep = np.where(k, P["curve"] - shared_at, np.nan)
+            reason = ""
+            n_offered = int(np.isfinite(P["res"]).sum())
+            kept_frac = float(k.sum()) / max(n_offered, 1)
+            if mode == "per_line_smooth":
+                if kept_frac < self.line_min_kept_frac or k.sum() < self.line_min_kept:
+                    reason = (f"kept {int(k.sum())} of {n_offered} picks ({kept_frac:.2f}; need >= "
+                              f"{self.line_min_kept_frac} and >= {self.line_min_kept} picks)")
+                elif np.nanmax(np.abs(dep)) > self.line_departure_hard_px:
+                    reason = (f"departure {np.nanmax(np.abs(dep)):.1f} px from the shared-smooth curve "
+                              f"> {self.line_departure_hard_px:.0f} px")
+                else:
+                    xk_ = P["x"][k]
+                    win = float(self.line_support_px)
+                    big = np.flatnonzero(k & (np.abs(np.nan_to_num(dep)) > self.line_departure_px))
+
+                    def _support(j):
+                        n_kept = int((np.abs(xk_ - P["x"][j]) <= win).sum())
+                        n_cols = int((np.abs(P["xcols"] - P["x"][j]) <= win).sum())
+                        need = max(float(self.line_support_min), self.line_support_frac * n_cols)
+                        return n_kept, n_cols, n_kept >= need
+
+                    unsup = [j for j in big if not _support(j)[2]]
+                    if unsup:
+                        j = max(unsup, key=lambda q: abs(dep[q]))
+                        n_kept, n_cols, _ = _support(j)
+                        reason = (f"departure {dep[j]:+.1f} px at x={P['x'][j]:.0f} supported by {n_kept} kept picks "
+                                  f"of {n_cols} detector columns within +-{win:.0f} px (need >= "
+                                  f"max({self.line_support_min}, {self.line_support_frac:.2f} x columns))")
+            use_line = mode == "per_line_smooth" and not reason
+            kind = "per_line_smooth" if use_line else "shared_smooth"
+            # dense, smooth correction grid over the span of the picks it is fitted to (this side's own
+            # kept picks, or both sides' for the shared curve)
+            if use_line:
+                xs = P["x"][k]
+                xk = np.linspace(xs.min(), xs.max(), 513)
+                ck = _local_linear(xs, P["res"][k], xk, sig)
+            else:
+                xk = np.linspace(px_s[0], px_s[-1], 513)
+                ck = P["off"] + np.interp(xk, px_s, sh_s)
+            model = _SmoothLineModel(P["base"], xk, ck, np.asarray(P["base"].inlier_mask_, bool), kind, keep_mask=k)
+            pred = model.predict(P["x"].reshape(-1, 1))
+            y_used = P["res"] + np.asarray(P["base"].predict(P["x"].reshape(-1, 1)), float).ravel()
+            rms_model = float(np.sqrt(np.nanmean((y_used - pred)[k] ** 2)))
+            rms_poly2 = float(np.sqrt(np.nanmean(P["res"][k] ** 2)))
+            xg = P["x"]
+            self._results[side] = dataclasses.replace(
+                P["r"], model=model, distortion=np.column_stack([xg, pred - pred.mean()]))
+            self.line_model_used_[side] = kind
+            self.line_model_report_[side] = dict(
+                model=kind, fallback_reason=reason or None, n_picks=int(P["x"].size), n_kept=int(k.sum()),
+                ncols=P["ncols"], rms_shared_poly2_px=rms_poly2, rms_model_px=rms_model,
+                max_departure_px=float(np.nanmax(np.abs(dep))) if np.isfinite(dep).any() else float("nan"),
+                sigma_px=sig, refined_subrow=bool(self.line_refine_subrow))
+            if reason:
+                logger.warning("[CollimationStrategy] line model: %s line FALLS BACK to the shared-smooth curve: %s",
+                               side, reason)
+            logger.info("[CollimationStrategy] line model %s on the %s line: kept %d/%d picks, residual RMS %.2f px "
+                        "(shared poly2 %.2f px), max departure from the shared-smooth curve %.1f px",
+                        kind, side, int(k.sum()), int(P["x"].size), rms_model, rms_poly2,
+                        self.line_model_report_[side]["max_departure_px"])
 
     def _refit_edges_from_lines(self, src: rasterio.DatasetReader, col_off: int, window_width: int, window_height: int) -> None:
         """Re-detect the EXPOSURE edges in windows ANCHORED at the fitted

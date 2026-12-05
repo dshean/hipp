@@ -630,6 +630,19 @@ def plot_restitution_sheet(fitting_class: FittingClass, entity: str | None = Non
                 if pr_:
                     lines.append(f"pair-constrained detection: {pr_.get('paired_cols')}/{pr_.get('cols')} columns paired (tol {pr_.get('tol_px', 0):.0f} px); re-picked {pr_.get('repicked_cols', 0)}")
                 lines.append(f"joint parallel refit: {'ok' if getattr(sel, '_joint_refit_ok', False) else 'NOT applied'}; separation check: {'ok' if getattr(sel, '_separation_ok', True) else 'FAILED'}; is_failed: {sel.is_failed}")
+                lm_ = getattr(sel, "line_model_used_", None)
+                if lm_:
+                    rep_ = getattr(sel, "line_model_report_", {}) or {}
+                    parts_ = []
+                    for _s in ("top", "bottom"):
+                        d_ = rep_.get(_s) or {}
+                        t_ = f"{_s} {lm_.get(_s)}"
+                        if d_:
+                            t_ += f" (RMS {d_.get('rms_model_px', float('nan')):.2f} px, shared poly2 {d_.get('rms_shared_poly2_px', float('nan')):.2f} px)"
+                        if d_.get("fallback_reason"):
+                            t_ += f" FALLBACK: {d_['fallback_reason']}"
+                        parts_.append(t_)
+                    lines.append(f"line model {rep_.get('requested', '?')}: " + "; ".join(parts_))
                 if getattr(sel, "scan_pitch_um", None):
                     lines.append(f"scan pitch (x, y) um: {sel.scan_pitch_um[0]:.4f}, {sel.scan_pitch_um[1]:.4f}")
             if left is not None:

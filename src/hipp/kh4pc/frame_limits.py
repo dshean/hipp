@@ -987,6 +987,20 @@ def measure_frame(prof: FilmProfiles, spec: PanoramicFilmSpec, pitch_um: float) 
     elif m.notches and m.ends is not None:
         mid = 0.5 * (m.ends.left + m.ends.right)
         near = [q for q in m.notches if abs(q.x - mid) < 0.01 * m.ends.length_px]
+        sides = sorted({q.side for q in near})
+        if len(sides) > 1:
+            # the cut-outs come as a set on ONE format edge, with marks near both frame ends; an
+            # excursion of the other edge is a mark that touches it (a time-mark dot)
+            def at_ends(side: str, ends: ExposureEnds = m.ends) -> int:
+                lim = 0.05 * ends.length_px
+                return sum(1 for q in m.notches if q.side == side and min(q.x - ends.left, ends.right - q.x) < lim)
+
+            keep = max(sides, key=at_ends)
+            near = [q for q in near if q.side == keep]
+            m.problems.append(
+                f"center notch candidates on both format edges: the {keep} edge, which has notches near the frame "
+                "ends, was taken"
+            )
         if near:
             m.center_x, m.center_source = max(near, key=lambda t: t.depth_px).x, "edge_notch"
     if not np.isfinite(m.center_x) and m.ends is not None:

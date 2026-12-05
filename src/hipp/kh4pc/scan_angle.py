@@ -14,8 +14,10 @@ frame and without any assumption about the exposure:
   from the other frames of its camera (``rail_difference_px``);
 - the scale along the film: the ladder pitch in scan px over the pitch of the specification.
   It is repeatable from frame to frame far better than its absolute value is known (the film
-  drawing gives the pitch as a typical value), so it is returned beside the nominal scale of
-  the focal length and the scan pitch and never silently replaces it.
+  drawing gives the pitch as a typical value): on 19 frames of two passes the scale of the
+  frames of one camera and pass agrees to 0.004 to 0.03 %, while the four camera and pass
+  groups sit 0.03 % below to 0.12 % above the nominal scale. So it is returned beside the
+  nominal scale of the focal length and the scan pitch and never silently replaces it.
 
 A camera without rail holes has its center notch, else the middle of the exposure; both are
 returned with their source named and no uncertainty, because one frame cannot give one.

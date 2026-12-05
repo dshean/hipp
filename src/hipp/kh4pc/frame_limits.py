@@ -269,6 +269,67 @@ def detect_format_edges(
     )
 
 
+# --------------------------------------------------------------------------- parallel curves
+
+
+def fit_parallel_curves(
+    x_top: FloatArray,
+    y_top: FloatArray,
+    x_bottom: FloatArray,
+    y_bottom: FloatArray,
+    x_mid: float,
+    x_half: float,
+    degree: int,
+    min_tol_px: float,
+    tol_sigma: float = 0.0,
+    start_top: NDArray[np.bool_] | None = None,
+    start_bottom: NDArray[np.bool_] | None = None,
+    min_rows: int = 10,
+    max_iter: int = 25,
+) -> tuple[FloatArray, float, NDArray[np.bool_], NDArray[np.bool_], FloatArray, FloatArray] | None:
+    """One midline polynomial and one separation through two sets of measured rows.
+
+    The model is ``top = mid(x) - sep / 2``, ``bottom = mid(x) + sep / 2`` with ``mid`` a
+    polynomial in ``u = (x - x_mid) / x_half``: both curves share ONE shape, so each is
+    supported wherever either was measured. The fit starts from the rows flagged in
+    ``start_*`` (all finite rows by default) and is repeated on the rows within the tolerance
+    (``min_tol_px``, or ``tol_sigma`` robust sigmas of the residuals when that is larger) of
+    the previous fit, until the selection stops changing: rows near the frame ends that a
+    first, stiffer fit left out are picked up as the curve reaches them.
+
+    Returns (midline coefficients, separation, kept top rows, kept bottom rows, top residuals,
+    bottom residuals), or None when fewer than ``min_rows`` rows support either curve or fewer
+    than ``3 * (degree + 1)`` support the shape.
+    """
+    x_top, y_top = np.asarray(x_top, dtype=float), np.asarray(y_top, dtype=float)
+    x_bottom, y_bottom = np.asarray(x_bottom, dtype=float), np.asarray(y_bottom, dtype=float)
+    fin_t, fin_b = np.isfinite(y_top), np.isfinite(y_bottom)
+    ok_t = fin_t if start_top is None else (fin_t & start_top)
+    ok_b = fin_b if start_bottom is None else (fin_b & start_bottom)
+    ut, ub = (x_top - x_mid) / x_half, (x_bottom - x_mid) / x_half
+    need = 3 * (degree + 1)
+    out = None
+    for _ in range(max_iter):
+        if ok_t.sum() < min_rows or ok_b.sum() < min_rows or ok_t.sum() + ok_b.sum() < need:
+            break
+        a = np.vstack(
+            [
+                np.column_stack([np.vander(ut[ok_t], degree + 1), -0.5 * np.ones(ok_t.sum())]),
+                np.column_stack([np.vander(ub[ok_b], degree + 1), +0.5 * np.ones(ok_b.sum())]),
+            ]
+        )
+        sol = np.linalg.lstsq(a, np.concatenate([y_top[ok_t], y_bottom[ok_b]]), rcond=None)[0]
+        res_t = y_top - (np.polyval(sol[:-1], ut) - 0.5 * sol[-1])
+        res_b = y_bottom - (np.polyval(sol[:-1], ub) + 0.5 * sol[-1])
+        out = (np.asarray(sol[:-1], dtype=float), float(sol[-1]), ok_t.copy(), ok_b.copy(), res_t, res_b)
+        tol = max(min_tol_px, tol_sigma * _mad_sigma(np.concatenate([res_t[ok_t], res_b[ok_b]])))
+        new_t, new_b = fin_t & (np.abs(res_t) <= tol), fin_b & (np.abs(res_b) <= tol)
+        if (new_t == ok_t).all() and (new_b == ok_b).all():
+            break
+        ok_t, ok_b = new_t, new_b
+    return out
+
+
 # --------------------------------------------------------------------------- traces
 
 
@@ -332,13 +393,20 @@ def detect_traces(
     spec: PanoramicFilmSpec,
     pitch_um: float,
     edges: FormatEdges,
-    degree: int = 4,
+    degree: int = 6,
     tol_px: float = 4.0,
     min_sigma: float = 5.0,
     min_support: float = 0.5,
 ) -> dict[str, Trace | None]:
     """The trace beside each format edge, {"top": ..., "bottom": ...}; None where the film
-    carries none or fewer than ``min_support`` of the frame's blocks show one."""
+    carries none or fewer than ``min_support`` of the frame's blocks show one.
+
+    Each trace is first found alone (the ridge line with the most blocks on it). When both are
+    found they are fitted TOGETHER as two parallel curves (``fit_parallel_curves``): the traces
+    are a constant distance apart to a fraction of a pixel, so the shared shape reaches the
+    frame ends, where a single stiff curve leaves the ridge rows out, and holds each curve where
+    its own trace is hidden (end tabs, a damaged margin).
+    """
     out: dict[str, Trace | None] = {"top": None, "bottom": None}
     if not spec.traces:
         return out
@@ -350,6 +418,8 @@ def detect_traces(
     reach_out, reach_in = int(round(far + spec.px(0.6, pitch_um))), int(round(spec.px(0.35, pitch_um)))
     frame = np.isfinite(edges.top) | np.isfinite(edges.bottom)
     n_frame = max(int(frame.sum()), 1)
+    stiff = min(degree, 4)
+    cand: dict[str, tuple[FloatArray, FloatArray, FloatArray, NDArray[np.bool_], FloatArray]] = {}
     for side, inward, edge_row in (("top", +1, edges.top_row), ("bottom", -1, edges.bottom_row)):
         xs: list[float] = []
         ys: list[float] = []
@@ -361,7 +431,7 @@ def detect_traces(
                 xs.append(float(xc[i]))
                 ys.append(y)
                 hs.append(hgt)
-        if len(xs) < 3 * (degree + 1):
+        if len(xs) < 3 * (stiff + 1):
             continue
         x, y, hh = np.array(xs), np.array(ys), np.array(hs)
         # the trace is the ridge line with the most blocks on it: RANSAC on the distance from
@@ -369,21 +439,36 @@ def detect_traces(
         dy = y - edge_row(x)
         r = fit_ransac_poly(x, dy, degree=1, residual_threshold=tol_px, max_trials=500)
         inl = r.inlier_mask_
-        coef = np.polyfit((x[inl] - edges.x_mid) / edges.x_half, y[inl], degree)
+        u = (x - edges.x_mid) / edges.x_half
+        coef = np.polyfit(u[inl], y[inl], stiff)
         for _ in range(2):
-            res = np.abs(y - np.polyval(coef, (x - edges.x_mid) / edges.x_half))
+            res = np.abs(y - np.polyval(coef, u))
             inl = res <= tol_px
-            if inl.sum() < 3 * (degree + 1):
+            if inl.sum() < 3 * (stiff + 1):
                 break
-            coef = np.polyfit((x[inl] - edges.x_mid) / edges.x_half, y[inl], degree)
-        rows = np.full(len(xc), np.nan)
+            coef = np.polyfit(u[inl], y[inl], stiff)
+        cand[side] = (x, y, hh, inl, np.asarray(coef, dtype=float))
+    joint = None
+    if "top" in cand and "bottom" in cand:
+        joint = fit_parallel_curves(
+            cand["top"][0], cand["top"][1], cand["bottom"][0], cand["bottom"][1], edges.x_mid, edges.x_half,
+            degree, tol_px, start_top=cand["top"][3], start_bottom=cand["bottom"][3],
+        )  # fmt: skip
+    for side, inward, edge_row in (("top", +1, edges.top_row), ("bottom", -1, edges.bottom_row)):
+        if side not in cand:
+            continue
+        x, y, hh, inl, coef = cand[side]
+        if joint is not None:
+            coef = joint[0].copy()
+            coef[-1] += (-0.5 if side == "top" else 0.5) * joint[1]
+            inl = joint[2] if side == "top" else joint[3]
         res_all = y - np.polyval(coef, (x - edges.x_mid) / edges.x_half)
+        rows = np.full(len(xc), np.nan)
+        best = np.full(len(xc), np.inf)
         for xi, yi, ri in zip(x[inl], y[inl], np.abs(res_all[inl])):
             i = int(np.argmin(np.abs(xc - xi)))
-            if not np.isfinite(rows[i]) or ri < abs(
-                rows[i] - float(np.polyval(coef, (xi - edges.x_mid) / edges.x_half))
-            ):
-                rows[i] = yi
+            if ri < best[i]:
+                rows[i], best[i] = yi, ri
         support = float(np.isfinite(rows).sum() / n_frame)
         if support < min_support:
             continue

@@ -25,6 +25,7 @@ from hipp.image import SubImage, remap_tif_blockwise
 from hipp.kh9pc.restitution.base import _InwardEnvelopeModel, _featureless_edge, fit_ransac_poly, tps_from_estimate
 from hipp.kh9pc.restitution.base import scan_scale
 from hipp.kh9pc.restitution.base import DEFAULT_OUTPUT_HEIGHT, DetectionError, RestitutionStrategy, Transformation
+from hipp.kh9pc.restitution.base import datum_control_points, warp_mode_of
 from hipp.kh9pc.restitution.poly_strategy import PolyStrategy
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,12 @@ class CollimationStrategy(RestitutionStrategy):
     ransac_residual_threshold: float = 80.0
     ransac_max_trials: int = 1000
     grid_shape: tuple[int, int] = (100, 50)
+    # How the datum is taken to constant rows (base.datum_control_points): "rotate" pairs the two datum
+    # points on one film cross-section (the normal of the datum), "shear" the two points of one scan column
+    # (the rule until 2026-11-29, which leaves a tilted frame sheared along the scan). A strategy pickled
+    # before this field existed carries no such attribute and is read as "shear" (base.warp_mode_of reads the
+    # INSTANCE; the class default below would say "rotate"): that is how it was delivered.
+    warp_mode: str = "rotate"
     stride: int = 10
     refinement_fraction: float = 0.10
     # 0.10 (was 0.03): the line-to-edge inset is NOT constant across missions —
@@ -749,7 +756,7 @@ class CollimationStrategy(RestitutionStrategy):
             for c in range(ncol):
                 idx, pr = detect_collimation_candidates(band[:, c], mpw, k=3)
                 if idx.size:
-                    d = np.abs(idx * st + r0 - pred[c])
+                    d = np.abs((idx + 0.5) * st - 0.5 + r0 - pred[c])     # block centres, like the fitted line
                     j = int(np.argmin(d))
                     if d[j] <= prior_px:
                         prom[c] = float(pr[j])
@@ -853,7 +860,7 @@ class CollimationStrategy(RestitutionStrategy):
                         sc[n] *= 0.5          # not a dark-margin / content boundary
                 order = np.argsort(-sc)
                 idx, sc = idx[order], sc[order]
-                g = sub_image.to_global(np.column_stack([np.full(idx.size, col), idx]).astype(float))
+                g = sub_image.to_global_center(np.column_stack([np.full(idx.size, col), idx]).astype(float))
                 rows[col, :idx.size] = g[:, 1]; prom[col, :idx.size] = sc
         return rows, prom
 
@@ -886,7 +893,7 @@ class CollimationStrategy(RestitutionStrategy):
             for side, row in (("top", choice[0]), ("bottom", choice[1])):
                 sub = subs[side]
                 if np.isfinite(row):
-                    loc = sub.to_local(np.array([[sub.to_global_x(float(col)), row]]))[0]
+                    loc = sub.to_local_center(np.array([[sub.to_global_center(np.array([[float(col), 0.0]]))[0, 0], row]]))[0]
                     out[side][col] = (col, loc[1])
                 else:
                     out[side][col] = (col, np.nan)   # audit M-2: no candidate -> no point (never row 0)
@@ -913,11 +920,11 @@ class CollimationStrategy(RestitutionStrategy):
                 c = rows[col]; ok = np.isfinite(c)
                 if not ok.any():
                     continue
-                xg_col = sub.to_global_x(float(col))
+                xg_col = float(sub.to_global_center(np.array([[float(col), 0.0]]))[0, 0])
                 pred = float(np.asarray(r.model.predict(np.array([[xg_col]]))).ravel()[0])
                 d = np.abs(c[ok] - pred); j = int(np.argmin(d))
                 if d[j] <= prior_px:
-                    loc = sub.to_local(np.array([[xg_col, c[ok][j]]]))[0]
+                    loc = sub.to_local_center(np.array([[xg_col, c[ok][j]]]))[0]
                     pk_rows.append((col, loc[1])); changed += 1
                 else:
                     pk_rows.append((col, np.nan))
@@ -938,7 +945,11 @@ class CollimationStrategy(RestitutionStrategy):
         peaks_local = peaks_local[np.isfinite(peaks_local[:, 1])]      # audit M-2: drop empty columns
         if peaks_local.shape[0] < 8:
             raise DetectionError("fewer than 8 columns with a line candidate")
-        peaks_global = sub_image.to_global(peaks_local).astype(int)
+        # block CENTRES, kept as floats (2026-11-29): to_global() returns the first source pixel of each
+        # decimated block and the int cast floored it, so a line located on the decimated grid sat half a
+        # block low and half a block left (4.5 rows and about 1,700 columns on a 90-degree frame); on a
+        # tilted or bowed frame the column offset is a row error of slope x half a block.
+        peaks_global = sub_image.to_global_center(peaks_local)
         x, y = peaks_global[:, 0], peaks_global[:, 1]
         line = fit_ransac_poly(x, y, degree=1,
                                residual_threshold=self.ransac_residual_threshold,
@@ -1008,7 +1019,7 @@ class CollimationStrategy(RestitutionStrategy):
             peaks_local[col, 0] = col
             peaks_local[col, 1] = idx
 
-        peaks_global = sub_image.to_global(peaks_local).astype(int)
+        peaks_global = sub_image.to_global_center(peaks_local)
 
         model = fit_ransac_poly(
             peaks_global[:, 0],
@@ -1058,11 +1069,10 @@ class CollimationStrategy(RestitutionStrategy):
         bot = top + self.collimation_line_dist
         detected_height = bot - top
 
-        y_top_dst = np.full_like(x, top)
-        y_bot_dst = np.full_like(x, bot)
-
-        src = np.column_stack((np.concatenate((x, x)), np.concatenate((y_top_src, y_bot_src))))
-        dst = np.column_stack((np.concatenate((x * sx, x * sx)), np.concatenate((y_top_dst, y_bot_dst))))
+        # control points along the NORMAL of the datum (a local rotation), not along scan columns
+        # (a shear): see base.datum_control_points
+        src, dst = datum_control_points(x, self.top_.model, self.bottom_.model, sx, top, bot,
+                                        mode=warp_mode_of(self))
         # x: source px * sx = canvas px at CANVAS_PITCH_UM; y: the detected line pair
         # maps to exactly collimation_line_dist canvas px. The implied y scale from
         # the lines vs the metadata pitch is a free consistency check:
@@ -1089,7 +1099,11 @@ class CollimationStrategy(RestitutionStrategy):
         from hipp.kh9pc.kh9_image_spec import KH9ImageSpec
         ew, eh = KH9ImageSpec.from_raster_filepath(self.raster_filepath_).expected_size
         y_center = (top + bot) / 2.0
-        crop_top = int(y_center - eh / 2)
+        # The two lines are collimation_line_dist rows apart and the canvas has eh rows, whose centre in
+        # pixel-index coordinates is (eh - 1) / 2. Until 2026-11-29 this was int(y_center - eh / 2), which
+        # put the lines at canvas rows 1 and eh instead of 0 and eh - 1: the datum sat one row low on every
+        # line-based frame.
+        crop_top = y_center - (eh - 1) / 2.0     # a float: whole for the usual odd height, never rounded by parity
         crop_bot = crop_top + eh
         output_height = eh
         output_width = self.output_width or ew
@@ -1190,6 +1204,7 @@ class CollimationStrategy(RestitutionStrategy):
             deformation,
             crop_offset=crop_offset,
             output_size=(output_width, output_height),
+            warp_mode=warp_mode_of(self),
         )
 
     def transform(self, output_path: str | Path) -> None:

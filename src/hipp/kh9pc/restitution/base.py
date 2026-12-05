@@ -66,6 +66,72 @@ def tps_from_estimate(src_pts, dst_pts):
     return tf
 
 
+def datum_control_points(x, top_model, bottom_model, sx: float, top_dst: float, bot_dst: float,
+                         mode: str = "rotate"):
+    """Thin-plate control points that take the two datum curves to the rows ``top_dst`` / ``bot_dst``.
+
+    Returns ``(src, dst)``, each ``(2 * len(x), 2)``: top points first, then bottom points.
+
+    A scanned film strip lies on the scanner at a small angle that can change from one scanned
+    section to the next, so in the scan the datum curves lean and bow. That is a RIGID motion of
+    the film: the film cross-section through a point of the datum is the NORMAL of the curve
+    there, not the scan column.
+
+    ``mode="rotate"`` pairs, for every cross-section, the two points where the normal of the
+    mid curve (the mean of the two datum curves) at source column ``x`` meets the top and the
+    bottom curve, and places them in the SAME canvas column: the warp is then a local rotation
+    by the datum slope. The canvas column is the arc length of the mid curve (a rotation keeps
+    lengths along the film), measured from the middle of ``x`` so the frame center stays put.
+
+    ``mode="shear"`` is the rule used until 2026-11-29: the top and bottom points of one SOURCE
+    column share a canvas column, so only rows move. On a frame whose datum has slope ``s`` this
+    leaves the top of the frame displaced along the scan against the bottom by ``s`` times the
+    height (measured on printed marks at both film edges: 31 px at the median and up to 80 px
+    between the first and last image row). Kept to reproduce earlier products.
+    """
+    x = np.asarray(x, dtype=float)
+    if mode not in ("rotate", "shear"):
+        raise ValueError(f"mode must be 'rotate' or 'shear' (got {mode!r})")
+
+    def _top(v):
+        return np.asarray(top_model.predict(np.asarray(v, float).reshape(-1, 1)), float).ravel()
+
+    def _bot(v):
+        return np.asarray(bottom_model.predict(np.asarray(v, float).reshape(-1, 1)), float).ravel()
+
+    if mode == "shear":
+        xs_t = xs_b = x
+        x_dst = x * sx
+    else:
+        # slope of the mid curve and its arc length on a dense grid (the models are smooth)
+        xd = np.linspace(x.min(), x.max(), max(2001, 8 * len(x)))
+        mid = 0.5 * (_top(xd) + _bot(xd))
+        s_d = np.gradient(mid, xd)
+        seg = np.sqrt(1.0 + s_d ** 2)
+        arc = np.concatenate(([0.0], np.cumsum(0.5 * (seg[1:] + seg[:-1]) * np.diff(xd))))
+        x_ref = 0.5 * (x.min() + x.max())
+        arc = arc - np.interp(x_ref, xd, arc)
+        s = np.interp(x, xd, s_d)
+        sep = _bot(x) - _top(x)                      # vertical separation of the curves at x
+        delta = s * sep / (2.0 * (1.0 + s ** 2))     # column offset of the normal's foot on each curve
+        xs_t, xs_b = x + delta, x - delta
+        x_dst = (x_ref + np.interp(x, xd, arc)) * sx
+    src = np.column_stack((np.concatenate((xs_t, xs_b)), np.concatenate((_top(xs_t), _bot(xs_b)))))
+    dst = np.column_stack((np.concatenate((x_dst, x_dst)),
+                           np.concatenate((np.full_like(x, float(top_dst)), np.full_like(x, float(bot_dst))))))
+    return src, dst
+
+
+def warp_mode_of(strategy) -> str:
+    """The warp mode a strategy INSTANCE carries; "shear" when it carries none.
+
+    ``warp_mode`` is a dataclass field, so its default lives on the class: ``getattr`` on a strategy
+    pickled before the field existed returns the class default ("rotate") although that frame was
+    delivered with the row-only warp. Read the instance, never the class.
+    """
+    return str(vars(strategy).get("warp_mode", "shear"))
+
+
 class DetectionError(Exception):
     """Raised when no valid detections are found during fitting."""
 
@@ -150,7 +216,10 @@ class RestitutionStrategy(FittingClass):
             if got != cached:
                 raise RuntimeError(
                     "%s: recomputed transformation %s != pickled %s -- the environment (POLY_EDGE_CLASS_POLICY, "
-                    "KH9_IMAGE_HEIGHT_PX, KH9_SECTOR_WIDTH_PX) is not the one the block was restituted under"
+                    "KH9_IMAGE_HEIGHT_PX, KH9_SECTOR_WIDTH_PX) is not the one the block was restituted under, or the "
+                    "strategy was pickled by a library that centred the canvas differently (before 2026-11-29 the "
+                    "row offset was one row lower on line-based frames and truncated on edge-based ones): use the "
+                    "library the block was restituted with"
                     % (getattr(self, "raster_filepath_", "?"), got, cached))
         rail_px = int(rail_px)
         ext = dataclasses.replace(
@@ -171,6 +240,7 @@ class RestitutionStrategy(FittingClass):
             "edges_rect": [self._left_dst_ - ox, self._right_dst_ - ox],
             "canvas_pitch_um": [CANVAS_PITCH_UM, CANVAS_PITCH_UM],
             "edge_classes": dict(getattr(self, "_edge_class_", {})),
+            "warp_mode": str(vars(tf).get("warp_mode", "shear")),
             "source_raster": str(tf.raster_filepath),
         }
         return ext, side
@@ -232,6 +302,9 @@ class Transformation:
     deformation: Callable[[NDArray[np.float32]], NDArray[np.float32]]
     crop_offset: tuple[float, float] = (0, 0)
     output_size: tuple[int, int] = (0, 0)
+    # how the datum was taken to constant rows ("rotate" | "shear", see datum_control_points); a
+    # Transformation pickled before 2026-11-29 has no such attribute and was built with "shear"
+    warp_mode: str = "shear"
 
     def inverse_remap(self, coords: NDArray[np.float32]) -> NDArray[np.float32]:
         """Translate coords by ``crop_offset`` then apply ``deformation``."""

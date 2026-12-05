@@ -33,9 +33,14 @@ outside it, in the same column block):
    image edges; the outer film edges are 5 to 12 % farther apart. The two edges are
    parallel, so one RANSAC polynomial is fitted to both (the bottom positions shifted
    by the median separation), and the separation is then re-estimated on the inliers.
+4. When that fit is missing or below the caller's acceptance, a second pass lowers the level
+   threshold (``relaxed_lev_noise``) in the column blocks that have no pair and refits. The level
+   threshold scales with the border's pixel spread, which is a property of the scan session, not
+   of the edge: a flat, dark image (open water) only 9 to 17 DN above a grainy border is missed
+   by the first pass. A frame the first pass accepts is never refitted.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import rasterio
@@ -69,6 +74,15 @@ class FrameEdgeParams:
     #: level test: inside level - outside level >= max(lev_min, lev_noise * outside spread)
     lev_min: float = 8.0
     lev_noise: float = 6.0
+    #: level-test factor of a second pass, run only when the first-pass fit is missing or below the
+    #: acceptance inlier ratio, and only on the column blocks the first pass left without a pair; None =
+    #: no second pass. ``lev_noise`` scales with the border's pixel spread, which differs by scan session
+    #: (1.4 to 2.9 DN at 4x), while the image-edge step does not: on ops234 F003 / F004 (border spread
+    #: 2.2 to 2.9 DN, threshold 13 to 17 DN) the 9 to 17 DN step into open water and low-contrast land
+    #: was missed on a third of the column blocks (2026-12-05). A frame the first pass accepts is fitted
+    #: exactly as before: on the cross-mission set the second pass in every frame moved accepted edges by
+    #: up to 60 px and did not bring them closer to the collimation lines.
+    relaxed_lev_noise: float | None = 4.0
     #: the half-height placement is used when inside and outside levels differ by more
     min_contrast: float = 6.0
     #: transitions kept per column block and side, from the outside in
@@ -124,6 +138,8 @@ class FrameEdgeFit:
     n_blocks: int
     #: mean number of transitions kept per column block (top, bottom)
     candidates_per_block: tuple[float, float] = field(default=(0.0, 0.0))
+    #: column blocks paired by the second pass (``FrameEdgeParams.relaxed_lev_noise``); 0 = first pass only
+    relaxed_pairs: int = 0
 
 
 def margin_block_stats(
@@ -231,6 +247,20 @@ def _half_height(v: NDArray[np.floating], r0: int, r1: int, lo: float, hi: float
     return None
 
 
+def _pair_at_frame_height(
+    top: NDArray[np.floating], bot: NDArray[np.floating], sy: float, p: FrameEdgeParams
+) -> tuple[NDArray[np.integer], NDArray[np.bool_]]:
+    """Per column block, the (top, bottom) candidate pair closest to the frame height: the flat index
+    ``top_k * kmax + bottom_k`` and whether its separation is within ``pair_tol``."""
+    sep = (bot[:, None, :] - top[:, :, None]) * sy  # (blocks, k top, k bottom), canvas px
+    err = np.abs(sep - p.frame_height_px)
+    err[~np.isfinite(err)] = np.inf
+    flat = err.reshape(top.shape[0], -1)
+    j = np.argmin(flat, axis=1)
+    ok = flat[np.arange(top.shape[0]), j] <= p.pair_tol * p.frame_height_px
+    return j, ok
+
+
 def fit_frame_edges(
     med: NDArray[np.floating],
     sd: NDArray[np.floating],
@@ -239,26 +269,55 @@ def fit_frame_edges(
     raster_height: int,
     sy: float = 1.0,
     params: FrameEdgeParams | None = None,
+    accept_inlier_ratio: float = 0.5,
 ) -> FrameEdgeFit | None:
     """Fit the two image-frame edges from the block statistics of ``margin_block_stats``.
 
     ``sy`` scales source rows to canvas px (scan pitch / 7 um) for the frame-height test.
     Returns None when fewer than ``min_pairs`` column blocks have a top / bottom pair at
-    the frame height.
+    the frame height. ``accept_inlier_ratio`` is the caller's acceptance (PolyStrategy passes
+    its ``min_inliers_threshold``): when the first-pass fit is missing or either inlier ratio is
+    below it, a second pass with ``params.relaxed_lev_noise`` looks for transitions in the column
+    blocks that have no pair, and the fit over both passes is returned.
     """
     p = params or FrameEdgeParams()
     d = p.dec
-    nb = med.shape[1]
     top = d * (transition_candidates(med[0], sd[0], p) + 0.5)  # source rows
     bot = raster_height - d * (transition_candidates(med[1], sd[1], p) + 0.5)
+    j, ok = _pair_at_frame_height(top, bot, sy, p)
+    fit = _fit_pairs(top, bot, j, ok, xc, p)
+    if p.relaxed_lev_noise is None or not (~ok).any():
+        return fit
+    if fit is not None and min(fit.top_inlier_ratio, fit.bottom_inlier_ratio) >= accept_inlier_ratio:
+        return fit
+    # Second pass, only in the column blocks the first left without a pair: the level test with its
+    # threshold at ``relaxed_lev_noise`` x the border spread. Blocks paired by the first pass keep their
+    # points, and a candidate still has to pair with the other side at the frame height.
+    pr = replace(p, lev_noise=float(p.relaxed_lev_noise))
+    u = np.flatnonzero(~ok)
+    top_u = d * (transition_candidates(med[0][u], sd[0][u], pr) + 0.5)
+    bot_u = raster_height - d * (transition_candidates(med[1][u], sd[1][u], pr) + 0.5)
+    j_u, ok_u = _pair_at_frame_height(top_u, bot_u, sy, p)
+    top, bot, j, ok = top.copy(), bot.copy(), j.copy(), ok.copy()
+    top[u], bot[u], j[u], ok[u] = top_u, bot_u, j_u, ok_u
+    fit2 = _fit_pairs(top, bot, j, ok, xc, p)
+    if fit2 is not None:
+        fit2.relaxed_pairs = int(ok_u.sum())
+    return fit2
+
+
+def _fit_pairs(
+    top: NDArray[np.floating],
+    bot: NDArray[np.floating],
+    j: NDArray[np.integer],
+    ok: NDArray[np.bool_],
+    xc: NDArray[np.floating],
+    p: FrameEdgeParams,
+) -> FrameEdgeFit | None:
+    """The joint parallel fit of the paired transitions (see ``fit_frame_edges``)."""
+    nb = top.shape[0]
     ncand = (float(np.isfinite(top).sum(axis=1).mean()), float(np.isfinite(bot).sum(axis=1).mean()))
-    sep = (bot[:, None, :] - top[:, :, None]) * sy  # (blocks, k top, k bottom), canvas px
-    err = np.abs(sep - p.frame_height_px)
-    err[~np.isfinite(err)] = np.inf
-    flat = err.reshape(nb, -1)
-    j = np.argmin(flat, axis=1)
     idx = np.arange(nb)
-    ok = flat[idx, j] <= p.pair_tol * p.frame_height_px
     n = int(ok.sum())
     if n < p.min_pairs:
         return None

@@ -184,7 +184,8 @@ class PolyStrategy(RestitutionStrategy):
                 try:
                     _, sy = scan_scale(self.scan_pitch_um, raster_filepath)
                     med, sd, xc, depth, _ = margin_block_stats(src, int(col_off), int(col_end), self.frame_edge_params)
-                    fe = fit_frame_edges(med, sd, xc, depth, int(src.height), sy=float(sy), params=self.frame_edge_params)
+                    fe = fit_frame_edges(med, sd, xc, depth, int(src.height), sy=float(sy), params=self.frame_edge_params,
+                                         accept_inlier_ratio=self.min_inliers_threshold)
                 except ValueError as exc:
                     logger.warning("[PolyStrategy] frame-edge search not possible on %s: %s", Path(raster_filepath).name, exc)
                 if fe is None:
@@ -200,12 +201,12 @@ class PolyStrategy(RestitutionStrategy):
                     subs["bottom"], fe.bottom_points, fe.bottom_model, fe.bottom_inlier_ratio)
                 logger.info(
                     "[PolyStrategy] %s frame edges: rows %.0f / %.0f at mid-frame, separation %.0f src px, "
-                    "inliers %.2f / %.2f, %.0f %% of %d column blocks paired",
+                    "inliers %.2f / %.2f, %.0f %% of %d column blocks paired (%d by the relaxed second pass)",
                     Path(raster_filepath).name,
                     float(fe.top_model.predict(np.array([[0.5 * (col_off + col_end)]]))[0]),
                     float(fe.bottom_model.predict(np.array([[0.5 * (col_off + col_end)]]))[0]),
                     fe.separation_px, fe.top_inlier_ratio, fe.bottom_inlier_ratio,
-                    100 * fe.paired_fraction, fe.n_blocks)
+                    100 * fe.paired_fraction, fe.n_blocks, getattr(fe, "relaxed_pairs", 0))
             else:
                 for side, sub_image in subs.items():
                     self._results[side] = self._process_side(sub_image, side)

@@ -19,7 +19,8 @@ from rasterio.windows import Window
 from hipp.image import SubImage
 from hipp.kh9pc.restitution.base import detect_ruptures, fit_ransac_poly
 from hipp.kh9pc.restitution.collimation_strategy import CollimationResult, CollimationStrategy
-from hipp.kh9pc.restitution.frame_edge import FrameEdgeParams, detect_frame_edges, transition_candidates
+from hipp.kh9pc.restitution.frame_edge import (FrameEdgeParams, detect_frame_edges, fit_frame_edges,
+                                               transition_candidates)
 
 H, W = 6400, 8192
 FILM_TOP, FILM_BOT = 300, 6100  # outer film edges
@@ -88,6 +89,73 @@ def test_dark_featureless_image_is_found_by_its_level(tmp_path: Path) -> None:
     p = tmp_path / "frame.tif"
     _write_frame(p, border_dn=30, image="flat", marks=False)
     _check(detect_frame_edges(str(p), 0, W, params=PARAMS))
+
+
+def _margin_stats(water_blocks: int, step_water: float, border_sd: float = 2.7, nb: int = 40, seed: int = 3):
+    """Block statistics of both margins as ``margin_block_stats`` returns them (64 averaged columns per block,
+    rows from the raster edge inward, 4x decimation) for a 24000-row raster whose image is 21984 rows high (the
+    default frame height at sy = 1). The first ``water_blocks`` blocks hold a flat image only ``step_water`` DN
+    above a grainy border on both margins (open water on a scan session with a noisy border, ops234 F003 / F004,
+    2026-12-05: border spread 2.2 to 2.9 DN, edge step 9 to 17 DN); the others a textured image 40 DN above it.
+    Returns (med, sd, xc, depth, raster height, true top row per block, true bottom row per block)."""
+    rng = np.random.default_rng(seed)
+    nr, bw, height = 1500, 64, 24000
+    xc = (np.arange(nb) + 0.5) * 4 * bw
+    top_true = 1002.0 + 0.8 * np.arange(nb)  # source rows, a slight tilt
+    bot_true = top_true + 21984.0
+    med = np.empty((2, nb, nr), np.float32)
+    sd = np.empty((2, nb, nr), np.float32)
+    for side, edge in ((0, top_true), (1, height - bot_true)):
+        for b in range(nb):
+            a = np.zeros((nr, bw))
+            a[60:] = 55.0 + rng.normal(0, border_sd, size=(nr - 60, bw))  # film border from decimated row 60
+            r = int(round(edge[b] / 4 - 0.5))
+            if b < water_blocks:
+                a[r:] += step_water
+            else:
+                a[r:] += 40.0 + rng.normal(0, 15.0, size=(nr - r, bw))
+            med[side, b], sd[side, b] = np.median(a, axis=1), a.std(axis=1)
+    return med, sd, xc, 4 * nr, height, top_true, bot_true
+
+
+@pytest.mark.parametrize("step_dn, water_blocks, nb", [(12.0, 24, 40), (14.0, 24, 40), (12.0, 35, 60)])
+def test_flat_image_edge_on_a_grainy_border_is_fitted(step_dn: float, water_blocks: int, nb: int) -> None:
+    """More than half of the column blocks hold a flat image only 12 to 14 DN above a border of 2.7 DN spread. The
+    level threshold of the first pass is 6 x that spread (16 DN) and misses it, so the first pass has no fit (16
+    pairs of 40) or one below the acceptance (25 of 60); the second pass in the unpaired blocks finds the edge, the
+    frame is accepted, and the edges sit on the true ones."""
+    med, sd, xc, depth, height, top_true, bot_true = _margin_stats(water_blocks=water_blocks, step_water=step_dn, nb=nb)
+    fit = fit_frame_edges(med, sd, xc, depth, height)
+    assert fit is not None
+    assert min(fit.top_inlier_ratio, fit.bottom_inlier_ratio) >= 0.9
+    assert fit.relaxed_pairs >= water_blocks - 2
+    assert np.abs(fit.top_model.predict(xc.reshape(-1, 1)) - top_true).max() < 8
+    assert np.abs(fit.bottom_model.predict(xc.reshape(-1, 1)) - bot_true).max() < 8
+
+
+def test_border_grain_alone_is_no_transition() -> None:
+    """With no step at all, the relaxed threshold does not reach into the border grain: the only candidate is the
+    film edge."""
+    med, sd, *_ = _margin_stats(water_blocks=40, step_water=0.0)
+    pr = FrameEdgeParams(lev_noise=FrameEdgeParams().relaxed_lev_noise)
+    pos = transition_candidates(med[0], sd[0], pr)
+    assert np.allclose(pos[:, 0], 60, atol=3)
+    assert np.isnan(pos[:, 1:]).all()
+
+
+@pytest.mark.parametrize("water_blocks", [0, 12])
+def test_a_frame_the_first_pass_accepts_is_untouched(water_blocks: int) -> None:
+    """A frame the first pass accepts (paired everywhere, or 28 of 40 blocks with 12 flat-water blocks unpaired) is
+    fitted exactly as without the second pass, which does not run."""
+    med, sd, xc, depth, height, *_ = _margin_stats(water_blocks=water_blocks, step_water=12.0)
+    on = fit_frame_edges(med, sd, xc, depth, height)
+    off = fit_frame_edges(med, sd, xc, depth, height, params=FrameEdgeParams(relaxed_lev_noise=None))
+    assert on is not None and off is not None
+    assert on.paired_fraction == off.paired_fraction == pytest.approx((40 - water_blocks) / 40)
+    assert on.relaxed_pairs == 0
+    x = xc.reshape(-1, 1)
+    assert np.array_equal(on.top_model.predict(x), off.top_model.predict(x))
+    assert np.array_equal(on.bottom_model.predict(x), off.bottom_model.predict(x))
 
 
 def test_outer_film_edge_is_a_candidate_but_never_the_pair(tmp_path: Path) -> None:

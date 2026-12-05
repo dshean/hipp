@@ -23,6 +23,7 @@ from rasterio.windows import Window  # noqa: E402
 
 from hipp.kh4pc.film_profiles import FilmProfiles  # noqa: E402
 from hipp.kh4pc.frame_limits import FrameMeasurement  # noqa: E402
+from hipp.kh4pc.restitution import FrameRestitution  # noqa: E402
 
 C_EDGE, C_TRACE, C_END, C_USE, C_CENTER, C_HOLE, C_AUX, C_NOTCH = (
     "#ffd400",
@@ -250,3 +251,160 @@ def _summary(m: FrameMeasurement) -> str:
     for p in r["problems"]:
         L.append("PROBLEM: " + p)
     return "\n".join(L)
+
+
+# --------------------------------------------------------------------------- restitution sheet
+
+C_CANVAS = "#39ff14"
+
+
+def _canvas_outline_source(fr: FrameRestitution, n: int = 400) -> NDArray[np.floating]:
+    """Source raster coordinates of the canvas border (closed polyline)."""
+    w, h = fr.canvas_size
+    xs = np.linspace(0, w - 1, n)
+    ys = np.linspace(0, h - 1, max(n // 12, 8))
+    border = np.vstack(
+        [
+            np.column_stack([xs, np.zeros(n)]),
+            np.column_stack([np.full(len(ys), w - 1.0), ys]),
+            np.column_stack([xs[::-1], np.full(n, h - 1.0)]),
+            np.column_stack([np.zeros(len(ys)), ys[::-1]]),
+        ]
+    )
+    return fr.source_points(border)
+
+
+def straightened_overview(
+    prof: FilmProfiles, fr: FrameRestitution, margin_px: int = 1300, step: int = 8, node: int = 64
+) -> tuple[NDArray[np.uint8], float, float]:
+    """The warp applied to the stored 8 x 8 average image, with ``margin_px`` canvas px of film
+    kept around the canvas: (image, canvas column of its first pixel, canvas row of its first
+    pixel), one pixel per ``step`` canvas px. For review only."""
+    import cv2
+
+    w, h = fr.canvas_size
+    x0, y0 = -float(margin_px), -float(margin_px)
+    nx, ny = int((w + 2 * margin_px) // step), int((h + 2 * margin_px) // step)
+    gx = np.linspace(x0, x0 + (nx - 1) * step, max(nx * step // node, 4))
+    gy = np.linspace(y0, y0 + (ny - 1) * step, max(ny * step // node, 4))
+    mx, my = np.meshgrid(gx, gy)
+    src = fr.source_points(np.column_stack([mx.ravel(), my.ravel()]))
+    sx = cv2.resize(src[:, 0].reshape(mx.shape).astype(np.float32), (nx, ny), interpolation=cv2.INTER_LINEAR)
+    sy = cv2.resize(src[:, 1].reshape(mx.shape).astype(np.float32), (nx, ny), interpolation=cv2.INTER_LINEAR)
+    out = cv2.remap(
+        prof.dec8, (sx - 3.5) / 8.0, (sy - 3.5) / 8.0, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0
+    )
+    return out, x0, y0
+
+
+def plot_restitution_sheet(
+    raster_filepath: str | Path,
+    prof: FilmProfiles,
+    m: FrameMeasurement,
+    fr: FrameRestitution,
+    out_path: str | Path,
+    restituted_filepath: str | Path | None = None,
+    title: str = "",
+    window_px: tuple[int, int] = (2400, 1500),
+    window_dec: int = 3,
+    dpi: int = 100,
+) -> None:
+    """Write the restitution review sheet of one frame (at most 1900 px wide).
+
+    Top: the straightened scan (8 x 8 average, film margins kept) in two halves with the canvas
+    drawn on it: the traces, rails and format edges must be straight and the canvas inside the
+    format. Middle: six windows of the SOURCE scan at the canvas corners and the center of
+    format, with the datum, the canvas border and the measured marks. Bottom: six windows of the
+    DELIVERED image at the same places (when it exists): no margin, trace or mark may show.
+    """
+    fig = plt.figure(figsize=(19, 14.4), dpi=dpi, facecolor="white")
+    gs = fig.add_gridspec(6, 6, height_ratios=[1.15, 1.15, 1.9, 1.9, 1.25, 1.25], hspace=0.24, wspace=0.05)
+    w, h = fr.canvas_size
+    s = fr.scale
+    over, ox, oy = straightened_overview(prof, fr)
+    step = 8
+    ny, nx = over.shape
+    holes_c = [fr.canvas_points(q.xy) for q in m.holes.values() if q is not None]
+    for k in range(2):
+        ax = fig.add_subplot(gs[k, :])
+        c0, c1 = (0, nx // 2) if k == 0 else (nx // 2, nx)
+        ax.imshow(over[:, c0:c1], cmap="gray", vmin=0, vmax=255, aspect="auto", interpolation="bilinear")
+        rect_x = (np.array([0, w, w, 0, 0]) - ox) / step - c0
+        rect_y = (np.array([0, 0, h, h, 0]) - oy) / step
+        ax.plot(rect_x, rect_y, color=C_CANVAS, lw=1.0)
+        ax.axvline(((w - 1) / 2.0 - ox) / step - c0, color=C_CENTER, lw=0.9, ls=":")
+        for dy in (-0.5 * fr.datum.separation_px - fr.format_center_offset_px, 0.5 * fr.datum.separation_px - fr.format_center_offset_px):
+            ax.axhline(((h - 1) / 2.0 + s * dy - oy) / step, color=C_TRACE, lw=0.5, ls=(0, (6, 6)))
+        for hc in holes_c:
+            ax.plot((hc[:, 0] - ox) / step - c0, (hc[:, 1] - oy) / step, "o", mfc="none", mec=C_HOLE, ms=3, mew=0.6)
+        ax.set_xlim(0, c1 - c0)
+        ax.set_ylim(ny, 0)
+        ticks = np.arange(0, c1 - c0, 1250)
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([f"{int((c0 + t) * step + ox)}" for t in ticks], fontsize=7)
+        ax.tick_params(axis="x", pad=1, length=2)
+        ax.set_yticks([])
+        if k == 0:
+            ax.set_title(
+                title + "   straightened scan (1/8), canvas column on the axis; green: delivered canvas, "
+                "dashed: datum, dotted: scan-angle zero",
+                fontsize=10,
+                loc="left",
+            )
+    # where the six windows sit, in canvas coordinates
+    spots_c = [
+        ("top left corner", 0.0, 0.0),
+        ("top, scan-angle zero", (w - 1) / 2.0, 0.0),
+        ("top right corner", w - 1.0, 0.0),
+        ("bottom left corner", 0.0, h - 1.0),
+        ("bottom, scan-angle zero", (w - 1) / 2.0, h - 1.0),
+        ("bottom right corner", w - 1.0, h - 1.0),
+    ]
+    spots_s = fr.source_points(np.array([[c[1], c[2]] for c in spots_c]))
+    outline = _canvas_outline_source(fr)
+    with rasterio.open(raster_filepath) as src:
+        for n, (name, _, _) in enumerate(spots_c):
+            ax = fig.add_subplot(gs[2 + n // 3, 2 * (n % 3) : 2 * (n % 3) + 2])
+            cx, cy = float(spots_s[n, 0]), float(spots_s[n, 1])
+            a, x0, y0 = _window(src, cx, cy, window_px[0], window_px[1], window_dec)
+            lo, hi = np.percentile(a, [0.5, 99.5])
+            v = np.clip((a.astype(np.float32) - lo) / max(hi - lo, 1.0), 0, 1) ** 0.5
+            ax.imshow(v, cmap="gray", vmin=0, vmax=1, interpolation="bilinear")
+            _draw(ax, m, x0, x0 + a.shape[1] * window_dec, y0, window_dec, window_dec, 0.7)
+            ax.plot((outline[:, 0] - x0) / window_dec, (outline[:, 1] - y0) / window_dec, color=C_CANVAS, lw=1.3)
+            xs = np.linspace(x0, x0 + a.shape[1] * window_dec, 50)
+            for row in (fr.datum.top_row(xs), fr.datum.bottom_row(xs)):
+                ax.plot((xs - x0) / window_dec, (row - y0) / window_dec, color="#ff3b30", lw=0.6, ls=(0, (2, 3)))
+            ax.set_xlim(0, a.shape[1])
+            ax.set_ylim(a.shape[0], 0)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.set_title(f"SOURCE, {name}  (x {x0}.., y {y0}.., 1/{window_dec})", fontsize=8)
+    if restituted_filepath is not None and Path(restituted_filepath).exists():
+        ww, wh, dec = 1800, 760, 2
+        with rasterio.open(restituted_filepath) as src:
+            for n, (name, cx, cy) in enumerate(spots_c):
+                ax = fig.add_subplot(gs[4 + n // 3, 2 * (n % 3) : 2 * (n % 3) + 2])
+                a, x0, y0 = _window(src, cx, cy, ww, wh, dec)
+                # one stretch from the interior half of the window, so a margin shows as dark
+                inner = a[a.shape[0] // 2 :] if n < 3 else a[: a.shape[0] // 2]
+                lo, hi = np.percentile(inner, [0.5, 99.5])
+                v = np.clip((a.astype(np.float32) - lo) / max(hi - lo, 1.0), 0, 1) ** 0.7
+                ax.imshow(v, cmap="gray", vmin=0, vmax=1, interpolation="bilinear")
+                ax.set_xticks([])
+                ax.set_yticks([])
+                ax.set_title(f"DELIVERED, {name}  (x {x0}.., y {y0}.., {a.shape[1] * dec} x {a.shape[0] * dec} px)", fontsize=8)
+    r = fr.to_dict()
+    d = r["datum"]
+    txt = (
+        f"datum {d['source']} (degree {d['degree']}): separation {d['separation_px']} px = {d['separation_mm']} mm, "
+        f"rms {d['rms_px'][0]}/{d['rms_px'][1]} px, bow {d['bow_px']} px, tilt {d['tilt_deg']} deg | "
+        f"canvas {w} x {h} at {r['canvas_pitch_um']} um (scale {r['scale']}) | zero: {r['center_source']} x {r['center_x']} | "
+        f"format center {r['format_center_offset_px']} px from the datum midline (scatter {r['format_center_scatter_px']}) | "
+        f"plateau rows cut {r['plateau_rows_cut_px']} px | exposure beyond the canvas {r['end_clearance_px'][0]} / "
+        f"{r['end_clearance_px'][1]} px | warp residual {r['warp_residual_px']} px"
+        + ("".join(" | PROBLEM: " + p for p in r["problems"] + m.problems))
+    )
+    fig.text(0.125, 0.085, txt, fontsize=7.5, va="top", wrap=True)
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight", pad_inches=0.08)
+    plt.close(fig)

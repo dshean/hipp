@@ -309,8 +309,15 @@ def write_mosaic(
     alignments: list[ImageAlignment],
     output_tif: str | Path,
     resampling: int = Resampling.cubic,
+    section_border_cuts: bool = True,
 ) -> None:
     """Warp and merge all aligned images into a single output GeoTIFF.
+
+    ``section_border_cuts=False`` skips the per-column scanner-border cuts of each section
+    (``_section_border_cuts``): they model a pinned-bright scanner bed along a section edge, and
+    on film whose own margin carries bright exposure at the section edge (end tabs, auxiliary
+    exposures) the bright-bed test passes and the walk zeroes the smooth film margin up to and
+    into the image. The part-content bounding box is still applied.
 
     Images are warped into the output pixel space using WarpedVRT and merged
     block-by-block. NONZERO pixels from LATER images OVERWRITE earlier ones
@@ -395,9 +402,10 @@ def write_mosaic(
                 logger.info("%s: part-content bbox cols [%d, %d) rows [%d, %d) of %d px (cut left %d right %d top %d bottom %d)",
                             alignment.image_path.name, int(x0c), int(x1c), int(y0), int(y1), w_part,
                             int(x0c), int(w_part - x1c), int(y0), int(y1))
-            cuts = _section_border_cuts(alignment.image_path, first=(i == 0), last=(i == len(alignments) - 1),
-                                        left_cut_px=None if ovl_prev is None else max(64, 0.35 * ovl_prev),
-                                        right_cut_px=None if ovl_next is None else max(64, 0.35 * ovl_next))
+            cuts = None if not section_border_cuts else _section_border_cuts(
+                alignment.image_path, first=(i == 0), last=(i == len(alignments) - 1),
+                left_cut_px=None if ovl_prev is None else max(64, 0.35 * ovl_prev),
+                right_cut_px=None if ovl_next is None else max(64, 0.35 * ovl_next))
             if ovl_prev is not None or ovl_next is not None:
                 logger.info("%s: overlap prev %s next %s px -> interior cut caps %s / %s px", alignment.image_path.name,
                             None if ovl_prev is None else int(ovl_prev), None if ovl_next is None else int(ovl_next),

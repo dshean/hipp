@@ -122,3 +122,28 @@ def test_sparse_marks_in_a_dark_margin_do_not_open_the_edge(tmp_path):
     assert float(np.median(cuts["top"])) == 0
     assert float(np.median(cuts["bottom"])) == H
     assert 0 < float(np.median(cuts["left"])) < 300
+
+
+def test_write_mosaic_can_skip_the_border_cuts(tmp_path, monkeypatch):
+    """``section_border_cuts=False`` never calls the walk and pastes the section whole."""
+    from hipp.kh9pc import mosaic as M
+
+    rng = np.random.default_rng(0)
+    a = rng.integers(30, 200, size=(600, 900)).astype(np.uint8)
+    a[:8, 100:400] = 255  # bright exposure at the section's top edge: the bright-bed test passes
+    p = tmp_path / "sec.tif"
+    with rasterio.open(p, "w", driver="GTiff", width=a.shape[1], height=a.shape[0], count=1, dtype="uint8") as dst:
+        dst.write(a, 1)
+    al = [M.ImageAlignment(image_path=p, relative_transform=np.eye(3), absolute_transform=np.eye(3), n_matches=0, n_inliers=0)]
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("_section_border_cuts was called")
+
+    monkeypatch.setattr(M, "_section_border_cuts", _fail)
+    out = tmp_path / "mosaic.tif"
+    M.write_mosaic(al, out, section_border_cuts=False)
+    with rasterio.open(out) as src:
+        got = src.read(1)
+    assert got.shape == a.shape
+    # only the part-content bounding box (32 px inside the section) limits the paste
+    assert np.array_equal(got[40:-40, 40:-40], a[40:-40, 40:-40])

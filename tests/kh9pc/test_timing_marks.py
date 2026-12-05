@@ -285,3 +285,13 @@ def test_pick_period_does_not_promote_a_row_with_little_support() -> None:
 
     d = np.array([3803.0, 7606.0, 19014.0, 5100.0, 9000.0])   # six marks, one gap on the 5-degree period: debris
     assert _pick_period(d, 7.0) == _pick_period(d, 7.0, legacy=True)
+
+
+def test_pick_period_six_mark_five_degree_row_with_one_debris_hit() -> None:
+    """A 30-degree frame: six 5-degree marks and one hit inside a slot (gaps measured on a real forward frame)."""
+    from hipp.kh9pc.restitution.timing_marks import _pick_period
+
+    d = np.array([3759.0, 15284.0, 19036.0, 19030.0, 19024.0, 19025.0])
+    assert abs(_pick_period(d, 7.0, legacy=True)[0] - 3806.0) < 40.0      # the 1-degree class, 20 of 26 slots empty
+    P, support = _pick_period(d, 7.0)
+    assert abs(P - 19031.0) < 60.0 and support == 4                        # four raw gaps; six marks on the lattice

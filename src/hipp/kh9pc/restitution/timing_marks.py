@@ -729,7 +729,17 @@ def _pick_period(d: NDArray, pitch_x: float, legacy: bool = False) -> tuple[floa
             ks = (2, 3) if not skipping else (2, 3, 4, 5)
             # ... and the multiple must hold most of the row by itself: 60 % of the gaps and at least five of them (a
             # row of six marks with one gap on a class period is debris, not a ladder)
-            ups = [c for c in scored if c[1] and best[0] - c[0] <= max(2, 0.1 * best[0]) and c[0] >= max(5, 0.6 * d.size)
+            # 2026-12-05: "holds" counts the gaps between the marks that lie ON the multiple's lattice, not only the raw
+            # adjacent gaps: a 30-degree frame has seven 5-degree marks at most, and one debris hit inside a slot
+            # splits one true gap in two, leaving four raw gaps on the period although six marks sit on its lattice
+            x = np.concatenate([[0.0], np.cumsum(d)])
+
+            def _lattice_gaps(P: float) -> int:
+                tol = max(60.0, 0.04 * P)
+                return max(int((np.abs(x - xa - np.round((x - xa) / P) * P) <= tol).sum()) for xa in x) - 1
+
+            ups = [c for c in scored if c[1] and best[0] - c[0] <= max(2, 0.1 * best[0])
+                   and max(c[0], _lattice_gaps(c[2])) >= max(5, 0.6 * d.size)
                    and any(abs(c[2] / best[2] - k) <= 0.03 * k for k in ks)]
             if ups:
                 best = max(ups, key=lambda c: (c[0], c[2]))

@@ -26,6 +26,7 @@ The steps are those of the KH-9 restitution, with the film specification as an a
 Nothing here reads an entity id, a file name or an environment variable.
 """
 
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,29 @@ class ParallelDatum:
     @property
     def bottom_model(self) -> _Curve:
         return _Curve(self.coef, self.x_mid, self.x_half, +0.5 * self.separation_px)
+
+    def film_coordinates(self, source_xy: FloatArray, x_origin: float) -> tuple[FloatArray, FloatArray, FloatArray]:
+        """Raster points in the coordinates of the film: for each point the column of the foot of
+        its normal on the datum midline, the arc length along the midline from the midline point
+        at column ``x_origin`` to that foot, and the signed distance from the midline (positive
+        toward the bottom curve). All in raster px."""
+        p = np.asarray(source_xy, dtype=float).reshape(-1, 2)
+        # foot of the normal from each point on the midline: Newton steps on the column
+        xf = p[:, 0].copy()
+        h = 1.0
+        for _ in range(6):
+            y = self.mid_row(xf)
+            s = (self.mid_row(xf + h) - self.mid_row(xf - h)) / (2 * h)
+            xf = xf + ((p[:, 0] - xf) + s * (p[:, 1] - y)) / (1.0 + s * s)
+        y = self.mid_row(xf)
+        s = (self.mid_row(xf + h) - self.mid_row(xf - h)) / (2 * h)
+        dist = ((p[:, 1] - y) - s * (p[:, 0] - xf)) / np.sqrt(1.0 + s * s)
+        grid = np.linspace(min(self.x_min, xf.min(), x_origin), max(self.x_max, xf.max(), x_origin), 4001)
+        sl = np.gradient(self.mid_row(grid), grid)
+        seg = np.sqrt(1.0 + sl**2)
+        arc = np.concatenate(([0.0], np.cumsum(0.5 * (seg[1:] + seg[:-1]) * np.diff(grid))))
+        arc = arc - np.interp(x_origin, grid, arc)
+        return xf, np.interp(xf, grid, arc), dist
 
     def bow_px(self) -> float:
         """Largest departure of the midline from its chord over the supported columns."""
@@ -238,25 +262,9 @@ class FrameRestitution:
         Closed form of the warp (arc length along the datum midline, signed distance from it),
         exact on the datum; used for marks, which lie within a few hundred px of the frame.
         """
-        p = np.asarray(source_xy, dtype=float).reshape(-1, 2)
-        d = self.datum
-        # foot of the normal from each point on the midline: Newton steps on the column
-        xf = p[:, 0].copy()
-        h = 1.0
-        for _ in range(6):
-            y = d.mid_row(xf)
-            s = (d.mid_row(xf + h) - d.mid_row(xf - h)) / (2 * h)
-            xf = xf + ((p[:, 0] - xf) + s * (p[:, 1] - y)) / (1.0 + s * s)
-        y = d.mid_row(xf)
-        s = (d.mid_row(xf + h) - d.mid_row(xf - h)) / (2 * h)
-        dist = ((p[:, 1] - y) - s * (p[:, 0] - xf)) / np.sqrt(1.0 + s * s)
-        grid = np.linspace(min(d.x_min, xf.min()), max(d.x_max, xf.max()), 4001)
-        sl = np.gradient(d.mid_row(grid), grid)
-        seg = np.sqrt(1.0 + sl**2)
-        arc = np.concatenate(([0.0], np.cumsum(0.5 * (seg[1:] + seg[:-1]) * np.diff(grid))))
-        arc = arc - np.interp(self.center_x, grid, arc)
+        xf, arc, dist = self.datum.film_coordinates(source_xy, self.center_x)
         w, hgt = self.canvas_size
-        cx = (w - 1) / 2.0 + self.scale * np.interp(xf, grid, arc)
+        cx = (w - 1) / 2.0 + self.scale * arc
         cy = (hgt - 1) / 2.0 + self.scale * (dist - self.format_center_offset_px)
         return np.column_stack([cx, cy])
 
@@ -308,13 +316,20 @@ def frame_restitution(
     datum: ParallelDatum | None = None,
     n_sections: int = 97,
     warp_mode: str = "rotate",
+    center_x: float | None = None,
 ) -> FrameRestitution:
     """Canvas placement and warp of a measured frame (nothing is read or written).
+
+    ``center_x`` is the midline column of scan angle zero when the caller has a better one than
+    the frame's own (``hipp.kh4pc.scan_angle.scan_angle_zero``: a mark carried onto the midline,
+    a one-rail frame corrected with its camera's rail difference).
 
     Raises ``ValueError`` when the frame has no datum or no scan-angle zero: a frame is never
     delivered on a guessed geometry.
     """
     spec = m.spec
+    if center_x is not None:
+        m = dataclasses.replace(m, center_x=float(center_x))
     if m.edges is None:
         raise ValueError("no format edges: the frame cannot be placed")
     datum = datum if datum is not None else frame_datum(m)
